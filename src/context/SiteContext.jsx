@@ -116,6 +116,7 @@ export function SiteProvider({ children }) {
       length: Number(payload.length) || 0,
       width: Number(payload.width) || 0,
       preferredFit: payload.preferredFit || 'regular',
+      category: payload.category || '',
       lastUpdated: new Date().toISOString(),
     };
     setMeasurements(next);

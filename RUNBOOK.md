@@ -24,18 +24,22 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 3) Train the real ML model and generate artifacts
+## 3) Train the AI size model and generate artifacts
+
+```bash
+python backend/ml/train_size_model.py
+```
+
+Expected outputs:
+- `ml_artifacts/size_model.joblib`
+- `ml_artifacts/size_model_metrics.json`
+- `ml_artifacts/size_model_feature_importance.json`
+
+Legacy wrapper command (kept for compatibility):
 
 ```bash
 python train_model.py
 ```
-
-Expected outputs:
-- `ml_artifacts/model.pkl`
-- `ml_artifacts/metrics.json`
-- `ml_artifacts/metrics.png`
-- `ml_artifacts/confusion_matrix.png`
-- `ml_artifacts/features_used.md`
 
 ## 4) Run the FastAPI server
 
@@ -62,22 +66,34 @@ Then open:
 - open any Product Details page from `/products` (example: `/product/aeroflex-runner` if present)
 - `http://localhost:5173/profile`
 
-## 6) Test `/predict` with curl
+## 6) Test AI endpoints with curl
 
 ```bash
-curl -X POST http://localhost:8000/predict \
+curl -X POST http://localhost:8000/api/size/predict \
   -H "Content-Type: application/json" \
-  -d "{\"gender\":\"Male\",\"footLengthCm\":26.5,\"footWidthCm\":9.8,\"category\":\"Running\",\"preferredFit\":\"regular\"}"
+  -d "{\"gender\":\"Male\",\"foot_length_cm\":26.5,\"foot_width_cm\":9.8,\"category\":\"Running\",\"fit_preference\":\"Regular\",\"extra_cm\":1.5}"
 ```
 
 Example response shape:
 
 ```json
 {
-  "recommendedSizeUK": "8",
+  "recommended": {
+    "uk": 8.0,
+    "eu": 42,
+    "us": 9.0
+  },
   "confidence": 0.92,
-  "riskLevel": "Low"
+  "message": "Recommended size: UK 8"
 }
+```
+
+Legacy endpoint used by existing product pages is still available:
+
+```bash
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d "{\"gender\":\"Male\",\"footLengthCm\":26.5,\"footWidthCm\":9.8,\"category\":\"Running\",\"preferredFit\":\"regular\"}"
 ```
 
 ## 7) Evidence locations

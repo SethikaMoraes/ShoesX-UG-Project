@@ -1,649 +1,1058 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  filterSizeChartRows,
-  getSizeChartOptions,
-  loadSizeChartRows,
-  normalizeGenderLabel,
-  preferredFitToWidthLabel,
-} from '../data/sizeChart';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import {
   normalizeCategoryForApi,
   normalizeGenderForApi,
   normalizePreferredFitForApi,
-  requestFitPrediction,
+  requestMarkerMeasurement,
+  requestRecommendFromScan,
 } from '../lib/fitPredictApi';
+import {
+  captureDepthScan,
+  getDepthSupportDetails,
+  getDepthSupportReason,
+  isDepthSupported,
+  startDepthScan,
+  stopDepthScan,
+  submitDepthMeasurement,
+} from '../lib/depthScanAdapter';
 import { getUserMeasurements, saveUserMeasurements } from '../services/firestoreProfile';
+import { saveShoeSizeScan } from '../services/shoeSizeScansService';
 
-const emptyMeasurements = {
-  gender: '',
-  length: '',
-  width: '',
-  preferredFit: 'regular',
+const STEP_LABELS = ['Preferences', 'Mode', 'Capture', 'Review', 'Result'];
+const depthEnabled = String(import.meta.env.VITE_ENABLE_DEPTH_SCAN || '').toLowerCase() === 'true';
+const depthDebugEnabled =
+  String(import.meta.env.VITE_ENABLE_DEPTH_DEBUG || '').toLowerCase() === 'true' ||
+  import.meta.env.DEV;
+const markerInstructions = [
+  'Place your foot flat on the floor.',
+  'Place one full A4 sheet or a printed marker next to your foot.',
+  'Keep the full reference visible.',
+  'Capture from directly above.',
+  'Show only a small area above the ankle.',
+];
+
+const formatNum = (value, digits = 2) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(digits) : '-';
 };
-
-const normalizeMeasurementForm = (value) => ({
-  gender: String(value?.gender || ''),
-  length: value?.length === undefined || value?.length === null ? '' : String(value.length),
-  width: value?.width === undefined || value?.width === null ? '' : String(value.width),
-  preferredFit: String(value?.preferredFit || 'regular'),
-});
-
-const hasMeasurements = (value) => Number(value?.length) > 0 && Number(value?.width) > 0;
-
-const formatNumber = (value, decimals = 1) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return '-';
-  return parsed.toFixed(decimals);
-};
-
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 export default function FitAssurancePage() {
   const { user, hasSupabaseConfig } = useAuth();
   const { measurements, saveMeasurements } = useSite();
 
-  const [measurementForm, setMeasurementForm] = useState(emptyMeasurements);
-  const [showMeasurementForm, setShowMeasurementForm] = useState(false);
-  const [sizeChartRows, setSizeChartRows] = useState([]);
-  const [sizeChartError, setSizeChartError] = useState('');
-  const [sizeChartLoading, setSizeChartLoading] = useState(true);
-  const [selectedSystem, setSelectedSystem] = useState('UK');
-  const [selectedGender, setSelectedGender] = useState('Unisex');
-  const [selectedWidthLabel, setSelectedWidthLabel] = useState('Regular');
-  const [statusMessage, setStatusMessage] = useState('');
-  const [statusError, setStatusError] = useState('');
-  const [savingMeasurements, setSavingMeasurements] = useState(false);
-  const [apiRecommendation, setApiRecommendation] = useState(null);
-  const [apiRecommendationLoading, setApiRecommendationLoading] = useState(false);
-  const [apiRecommendationError, setApiRecommendationError] = useState('');
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+
+  const [step, setStep] = useState(1);
+  const [preferences, setPreferences] = useState({
+    gender: 'Male',
+    category: 'Running',
+    fitPreference: 'Regular',
+  });
+  const [scanMode, setScanMode] = useState('marker');
+  const [extraCm, setExtraCm] = useState('1.5');
+
+  const [cameraOn, setCameraOn] = useState(false);
+  const [scanFile, setScanFile] = useState(null);
+  const [scanPreview, setScanPreview] = useState('');
+  const [scanError, setScanError] = useState('');
+  const [scanBusy, setScanBusy] = useState(false);
+
+  const [manualLength, setManualLength] = useState('');
+  const [manualWidth, setManualWidth] = useState('');
+  const [simulatedDepthLength, setSimulatedDepthLength] = useState('');
+  const [simulatedDepthWidth, setSimulatedDepthWidth] = useState('');
+  const [depthSupportStatus, setDepthSupportStatus] = useState('idle');
+  const [depthSupportReason, setDepthSupportReason] = useState('');
+  const [depthAdapterKey, setDepthAdapterKey] = useState('');
+  const [depthScanStatus, setDepthScanStatus] = useState('Not started.');
+  const [depthPreviewActive, setDepthPreviewActive] = useState(false);
+  const [depthConfidence, setDepthConfidence] = useState(null);
+
+  const [measurement, setMeasurement] = useState(null);
+  const [recommendation, setRecommendation] = useState(null);
+  const [recommendBusy, setRecommendBusy] = useState(false);
+  const [recommendError, setRecommendError] = useState('');
+  const [saveNotice, setSaveNotice] = useState('');
+
+  const shopLink = useMemo(() => {
+    const params = new URLSearchParams();
+    if (preferences.category) params.set('category', preferences.category);
+    if (recommendation?.recommended?.uk) params.set('size', `UK ${recommendation.recommended.uk}`);
+    return `/products?${params.toString()}`;
+  }, [preferences.category, recommendation?.recommended?.uk]);
 
   useEffect(() => {
-    setMeasurementForm(normalizeMeasurementForm(measurements));
+    if (!measurements) return;
+    setManualLength(measurements.length ? String(measurements.length) : '');
+    setManualWidth(measurements.width ? String(measurements.width) : '');
+    setPreferences((current) => ({
+      ...current,
+      gender: measurements.gender || current.gender,
+      category: measurements.category || current.category,
+      fitPreference: measurements.preferredFit || current.fitPreference,
+    }));
   }, [measurements]);
 
   useEffect(() => {
     let active = true;
+    if (!user?.uid || !hasSupabaseConfig) return () => {};
 
-    const load = async () => {
-      setSizeChartLoading(true);
-      setSizeChartError('');
+    getUserMeasurements(user.uid)
+      .then((remote) => {
+        if (!active || !remote) return;
+        setManualLength(remote.length ? String(remote.length) : '');
+        setManualWidth(remote.width ? String(remote.width) : '');
+      })
+      .catch(() => {});
 
+    return () => {
+      active = false;
+    };
+  }, [hasSupabaseConfig, user?.uid]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+      if (scanPreview?.startsWith('blob:')) {
+        URL.revokeObjectURL(scanPreview);
+      }
+    };
+  }, [scanPreview]);
+
+  useEffect(() => {
+    let active = true;
+    if (step !== 3 || scanMode !== 'depth') return () => {};
+
+    setScanError('');
+    setDepthSupportStatus('checking');
+    setDepthSupportReason('');
+    setDepthAdapterKey('');
+    setDepthScanStatus('Checking device support...');
+    setDepthPreviewActive(false);
+    setDepthConfidence(null);
+
+    const probeDepthSupport = async () => {
       try {
-        const rows = await loadSizeChartRows();
+        const [supported, reason, details] = await Promise.all([
+          isDepthSupported({ featureEnabled: depthEnabled }),
+          getDepthSupportReason({ featureEnabled: depthEnabled }),
+          getDepthSupportDetails({ featureEnabled: depthEnabled }),
+        ]);
         if (!active) return;
-        setSizeChartRows(rows);
+
+        if (supported && details.supported) {
+          setDepthSupportStatus('supported');
+          setDepthAdapterKey(details.adapterKey || 'native-adapter');
+          setDepthScanStatus('Depth support available. Start scan to capture measurements.');
+          return;
+        }
+
+        setDepthSupportStatus('unsupported');
+        setDepthSupportReason(
+          reason || details.reason || 'Depth scan is not available on this device.',
+        );
+        setDepthScanStatus('Depth scan unavailable.');
       } catch (error) {
         if (!active) return;
-        setSizeChartError(error.message || 'Failed to load size chart.');
-      } finally {
-        if (active) setSizeChartLoading(false);
+        setDepthSupportStatus('unsupported');
+        setDepthSupportReason(error?.message || 'Depth scan is not available on this device.');
+        setDepthScanStatus('Depth scan unavailable.');
       }
     };
 
-    load();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!user || !hasSupabaseConfig) return;
-    let active = true;
-
-    const loadRemoteMeasurements = async () => {
-      try {
-        const remoteMeasurements = await getUserMeasurements(user.uid);
-        if (!active || !remoteMeasurements) return;
-
-        const normalized = {
-          gender: String(remoteMeasurements.gender || ''),
-          length: Number(remoteMeasurements.length) || 0,
-          width: Number(remoteMeasurements.width) || 0,
-          preferredFit: String(remoteMeasurements.preferredFit || 'regular'),
-        };
-
-        saveMeasurements(normalized);
-      } catch {
-        // Keep local measurements if Supabase fetch fails.
-      }
-    };
-
-    loadRemoteMeasurements();
-    return () => {
-      active = false;
-    };
-  }, [hasSupabaseConfig, saveMeasurements, user]);
-
-  const sizeChartOptions = useMemo(() => getSizeChartOptions(sizeChartRows), [sizeChartRows]);
-
-  useEffect(() => {
-    if (sizeChartOptions.systems.length === 0) return;
-
-    const fallbackGender = normalizeGenderLabel(measurements?.gender);
-    const fallbackWidth = preferredFitToWidthLabel(measurements?.preferredFit);
-
-    setSelectedSystem((current) =>
-      sizeChartOptions.systems.includes(current)
-        ? current
-        : sizeChartOptions.systems.includes('UK')
-          ? 'UK'
-          : sizeChartOptions.systems[0],
-    );
-
-    setSelectedGender((current) =>
-      sizeChartOptions.genders.includes(current)
-        ? current
-        : sizeChartOptions.genders.includes(fallbackGender)
-          ? fallbackGender
-          : sizeChartOptions.genders[0] || 'Unisex',
-    );
-
-    setSelectedWidthLabel((current) =>
-      sizeChartOptions.widths.includes(current)
-        ? current
-        : sizeChartOptions.widths.includes(fallbackWidth)
-          ? fallbackWidth
-          : sizeChartOptions.widths[0] || 'Regular',
-    );
-  }, [measurements?.gender, measurements?.preferredFit, sizeChartOptions]);
-
-  const visibleSizeRows = useMemo(
-    () =>
-      filterSizeChartRows(sizeChartRows, {
-        system: selectedSystem,
-        gender: selectedGender,
-        widthLabel: selectedWidthLabel,
-      }),
-    [selectedGender, selectedSystem, selectedWidthLabel, sizeChartRows],
-  );
-
-  const chartRecommendation = useMemo(() => {
-    if (!hasMeasurements(measurements) || sizeChartRows.length === 0) return null;
-
-    const measuredLength = Number(measurements.length);
-    const widthLabel = preferredFitToWidthLabel(measurements.preferredFit);
-    const genderLabel = normalizeGenderLabel(measurements.gender);
-
-    const getCandidateRows = () => {
-      const strict = filterSizeChartRows(sizeChartRows, {
-        system: 'UK',
-        gender: genderLabel,
-        widthLabel,
-      });
-      if (strict.length > 0) return strict;
-
-      const genderOnly = filterSizeChartRows(sizeChartRows, {
-        system: 'UK',
-        gender: genderLabel,
-      });
-      if (genderOnly.length > 0) return genderOnly;
-
-      const widthOnly = filterSizeChartRows(sizeChartRows, {
-        system: 'UK',
-        widthLabel,
-      });
-      if (widthOnly.length > 0) return widthOnly;
-
-      return filterSizeChartRows(sizeChartRows, { system: 'UK' });
-    };
-
-    const candidates = getCandidateRows();
-    if (candidates.length === 0) return null;
-
-    const bestUK = candidates.reduce((best, row) => {
-      const bestDistance = Math.abs(Number(best.footLengthCm) - measuredLength);
-      const rowDistance = Math.abs(Number(row.footLengthCm) - measuredLength);
-      return rowDistance < bestDistance ? row : best;
-    }, candidates[0]);
-
-    const pickForSystem = (system) => {
-      const systemRows = filterSizeChartRows(sizeChartRows, {
-        system,
-        gender: bestUK.gender,
-        widthLabel: bestUK.widthLabel,
-      });
-      if (systemRows.length === 0) return '-';
-
-      const exact = systemRows.find(
-        (row) => Math.abs(Number(row.footLengthCm) - Number(bestUK.footLengthCm)) < 0.001,
-      );
-      if (exact) return exact.sizeLabel;
-
-      const nearest = systemRows.reduce((best, row) => {
-        const bestDistance = Math.abs(Number(best.footLengthCm) - Number(bestUK.footLengthCm));
-        const rowDistance = Math.abs(Number(row.footLengthCm) - Number(bestUK.footLengthCm));
-        return rowDistance < bestDistance ? row : best;
-      }, systemRows[0]);
-
-      return nearest.sizeLabel;
-    };
-
-    const lengthDelta = Math.abs(Number(bestUK.footLengthCm) - measuredLength);
-    const widthDelta = Math.abs(Number(bestUK.footWidthCm) - Number(measurements.width || 0));
-    const confidence = clamp(Math.round(96 - lengthDelta * 16 - widthDelta * 6), 65, 99);
-
-    return {
-      uk: pickForSystem('UK'),
-      us: pickForSystem('US'),
-      eu: pickForSystem('EU'),
-      confidence,
-      reasons: [
-        `Foot length ${formatNumber(measuredLength)} cm is closest to ${formatNumber(bestUK.footLengthCm)} cm in the chart.`,
-        `Preferred fit "${measurements.preferredFit || 'regular'}" maps to ${widthLabel} width guidance.`,
-        `Measured width ${formatNumber(measurements.width, 2)} cm aligns with ${bestUK.widthLabel} range (${formatNumber(bestUK.footWidthCm, 2)} cm typical).`,
-      ],
-    };
-  }, [measurements, sizeChartRows]);
-
-  useEffect(() => {
-    if (!hasMeasurements(measurements)) {
-      setApiRecommendation(null);
-      setApiRecommendationError('');
-      setApiRecommendationLoading(false);
-      return;
-    }
-
-    const footLengthCm = Number(measurements?.length);
-    const footWidthCm = Number(measurements?.width);
-
-    if (!Number.isFinite(footLengthCm) || footLengthCm < 10 || footLengthCm > 40) {
-      setApiRecommendation(null);
-      setApiRecommendationLoading(false);
-      setApiRecommendationError('Foot length must be between 10 and 40 cm to run ML prediction.');
-      return;
-    }
-
-    if (!Number.isFinite(footWidthCm) || footWidthCm < 5 || footWidthCm > 20) {
-      setApiRecommendation(null);
-      setApiRecommendationLoading(false);
-      setApiRecommendationError('Foot width must be between 5 and 20 cm to run ML prediction.');
-      return;
-    }
-
-    let active = true;
-    setApiRecommendationLoading(true);
-    setApiRecommendationError('');
-
-    requestFitPrediction({
-      gender: normalizeGenderForApi(measurements?.gender),
-      footLengthCm,
-      footWidthCm,
-      category: normalizeCategoryForApi(measurements?.category || 'Running'),
-      preferredFit: normalizePreferredFitForApi(measurements?.preferredFit),
-    })
-      .then((result) => {
-        if (!active) return;
-        setApiRecommendation(result);
-      })
-      .catch((error) => {
-        if (!active) return;
-        setApiRecommendation(null);
-        setApiRecommendationError(
-          error?.message ||
-            'Unable to reach Fit API at http://localhost:8000/predict. Start the API server and try again.',
-        );
-      })
-      .finally(() => {
-        if (!active) return;
-        setApiRecommendationLoading(false);
-      });
+    probeDepthSupport();
 
     return () => {
       active = false;
+      stopDepthScan({ featureEnabled: depthEnabled }).catch(() => {});
     };
-  }, [measurements]);
+  }, [scanMode, step]);
 
-  const apiConfidencePercent = apiRecommendation
-    ? clamp(Math.round(apiRecommendation.confidence * 100), 0, 100)
-    : null;
-  const apiCategory = normalizeCategoryForApi(measurements?.category || 'Running');
+  const resetScanArtifacts = () => {
+    setMeasurement(null);
+    setRecommendation(null);
+    setRecommendError('');
+    setSaveNotice('');
+    setScanError('');
+  };
 
-  const saveMeasurementDetails = async (event) => {
-    event.preventDefault();
-    setStatusError('');
-    setStatusMessage('');
-
-    const nextLength = Number(measurementForm.length);
-    const nextWidth = Number(measurementForm.width);
-
-    if (!Number.isFinite(nextLength) || nextLength <= 0) {
-      setStatusError('Foot length is required.');
-      return;
+  const loadScanFile = (file) => {
+    if (!file) return;
+    if (scanPreview?.startsWith('blob:')) {
+      URL.revokeObjectURL(scanPreview);
     }
+    setScanFile(file);
+    setScanPreview(URL.createObjectURL(file));
+    resetScanArtifacts();
+  };
 
-    if (!Number.isFinite(nextWidth) || nextWidth <= 0) {
-      setStatusError('Foot width is required.');
-      return;
-    }
-
-    const payload = {
-      gender: measurementForm.gender || '',
-      length: nextLength,
-      width: nextWidth,
-      preferredFit: measurementForm.preferredFit || 'regular',
-    };
-
-    setSavingMeasurements(true);
+  const startCamera = async () => {
+    setScanError('');
     try {
-      // Persist into the shared site store used by product detail fit suggestions.
-      saveMeasurements(payload);
-
-      // If Supabase is configured and a user is logged in, mirror the same data remotely.
-      if (hasSupabaseConfig && user?.uid) {
-        await saveUserMeasurements(user.uid, payload);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
       }
-
-      setStatusMessage('Measurements updated.');
-      setShowMeasurementForm(false);
+      setCameraOn(true);
     } catch (error) {
-      setStatusError(error.message || 'Unable to save measurements right now.');
-    } finally {
-      setSavingMeasurements(false);
+      setScanError(error?.message || 'Unable to access camera.');
     }
   };
 
-  const showAddMeasurementsButton = !hasMeasurements(measurements);
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraOn(false);
+  };
+
+  const captureFrame = async () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!blob) return;
+    loadScanFile(new File([blob], `foot-scan-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+  };
+
+  const runMarkerScan = async () => {
+    if (!scanFile) {
+      setScanError('Capture or upload a foot image first.');
+      return;
+    }
+
+    setScanBusy(true);
+    setScanError('');
+    try {
+      const result = await requestMarkerMeasurement({
+        imageFile: scanFile,
+        calibrationMode: 'auto',
+      });
+      setMeasurement({
+        footLengthCm: result.footLengthCm,
+        footWidthCm: result.footWidthCm,
+        scanMode: 'marker',
+        confidence: result.confidence,
+        referenceDetected: result.referenceDetected,
+        referenceType: result.referenceType,
+        referenceConfidence: result.referenceConfidence,
+        referenceWarnings: result.referenceWarnings || [],
+        warnings: result.warnings || [],
+        annotatedImageDataUri: result.annotatedImageDataUri || '',
+        annotatedImageUrl: result.annotatedImageUrl || '',
+        debugInfo: result.debugInfo || null,
+      });
+      setStep(4);
+    } catch (error) {
+      setScanError(error?.message || 'Marker scan failed.');
+    } finally {
+      setScanBusy(false);
+    }
+  };
+  const runDepthScan = async () => {
+    setScanBusy(true);
+    setScanError('');
+    setDepthScanStatus('Starting depth scan...');
+    setDepthConfidence(null);
+    try {
+      await startDepthScan({ featureEnabled: depthEnabled });
+      setDepthPreviewActive(true);
+      setDepthScanStatus('Capturing depth measurement...');
+      const captured = await captureDepthScan({ featureEnabled: depthEnabled });
+      setDepthScanStatus('Processing captured data...');
+      const result = await submitDepthMeasurement({
+        extractedMeasurements: captured.extractedMeasurements,
+        metadata: captured.metadata,
+        confidence: captured.confidence,
+      });
+      setMeasurement({
+        footLengthCm: result.footLengthCm,
+        footWidthCm: result.footWidthCm,
+        scanMode: 'depth',
+        confidence: result.confidence,
+        referenceDetected: false,
+        referenceType: null,
+        referenceConfidence: 0,
+        referenceWarnings: [],
+        warnings: [],
+        annotatedImageDataUri: '',
+        annotatedImageUrl: '',
+        debugInfo: result.debugInfo || null,
+      });
+      setDepthConfidence(result.confidence);
+      setDepthScanStatus('Depth scan complete. Review your measurements, then continue.');
+    } catch (error) {
+      setScanError(error?.message || 'Depth scan failed.');
+      setDepthScanStatus('Depth scan failed. Check lighting and retry.');
+    } finally {
+      await stopDepthScan({ featureEnabled: depthEnabled }).catch(() => {});
+      setDepthPreviewActive(false);
+      setScanBusy(false);
+    }
+  };
+
+  const runSimulatedDepthScan = async () => {
+    const length = Number(simulatedDepthLength);
+    const width = Number(simulatedDepthWidth);
+    if (!Number.isFinite(length) || length < 10 || length > 40) {
+      setScanError('Simulated depth length must be between 10 and 40 cm.');
+      return;
+    }
+    if (!Number.isFinite(width) || width < 5 || width > 20) {
+      setScanError('Simulated depth width must be between 5 and 20 cm.');
+      return;
+    }
+
+    setScanBusy(true);
+    setScanError('');
+    setDepthScanStatus('Submitting simulated depth measurement...');
+    try {
+      const result = await submitDepthMeasurement({
+        extractedMeasurements: {
+          foot_length_cm: length,
+          foot_width_cm: width,
+          confidence: 0.82,
+        },
+        confidence: 0.82,
+      });
+      setMeasurement({
+        footLengthCm: result.footLengthCm,
+        footWidthCm: result.footWidthCm,
+        scanMode: 'depth',
+        confidence: result.confidence,
+        referenceDetected: false,
+        referenceType: null,
+        referenceConfidence: 0,
+        referenceWarnings: [],
+        warnings: [],
+        annotatedImageDataUri: '',
+        annotatedImageUrl: '',
+        debugInfo: result.debugInfo || null,
+      });
+      setDepthConfidence(result.confidence);
+      setDepthScanStatus('Simulated depth measurement ready. Continue to review.');
+    } catch (error) {
+      setScanError(error?.message || 'Simulated depth submission failed.');
+      setDepthScanStatus('Unable to use simulated depth values.');
+    } finally {
+      setScanBusy(false);
+    }
+  };
+
+  const useManual = () => {
+    const length = Number(manualLength);
+    const width = Number(manualWidth);
+    if (!Number.isFinite(length) || length < 10 || length > 40) {
+      setScanError('Manual foot length must be between 10 and 40 cm.');
+      return;
+    }
+    if (!Number.isFinite(width) || width < 5 || width > 20) {
+      setScanError('Manual foot width must be between 5 and 20 cm.');
+      return;
+    }
+    setMeasurement({
+      footLengthCm: length,
+      footWidthCm: width,
+      scanMode: 'manual',
+      confidence: 0.55,
+      referenceDetected: false,
+      referenceType: null,
+      referenceConfidence: 0,
+      referenceWarnings: [],
+      warnings: [],
+      annotatedImageDataUri: '',
+      annotatedImageUrl: '',
+      debugInfo: null,
+    });
+    setScanError('');
+    setStep(4);
+  };
+
+  const getRecommendation = async () => {
+    if (!measurement) {
+      setRecommendError('No measurement available.');
+      return;
+    }
+
+    setRecommendBusy(true);
+    setRecommendError('');
+    setSaveNotice('');
+    try {
+      const result = await requestRecommendFromScan({
+        gender: normalizeGenderForApi(preferences.gender),
+        category: normalizeCategoryForApi(preferences.category),
+        preferredFit: normalizePreferredFitForApi(preferences.fitPreference),
+        footLengthCm: measurement.footLengthCm,
+        footWidthCm: measurement.footWidthCm,
+        extraCm: Number(extraCm),
+        scanMode: measurement.scanMode,
+        confidence: measurement.confidence,
+      });
+      const prediction = result?.recommendation;
+      if (!prediction) throw new Error('Recommendation API returned no prediction.');
+      setRecommendation(prediction);
+      setStep(5);
+
+      const localMeasurement = {
+        gender: preferences.gender,
+        category: preferences.category,
+        preferredFit: preferences.fitPreference,
+        length: measurement.footLengthCm,
+        width: measurement.footWidthCm,
+      };
+      saveMeasurements(localMeasurement);
+
+      if (hasSupabaseConfig && user?.uid) {
+        await saveUserMeasurements(user.uid, localMeasurement).catch(() => {});
+      }
+
+      await saveShoeSizeScan({
+        userId: user?.uid || null,
+        gender: preferences.gender,
+        category: preferences.category,
+        fitPreference: preferences.fitPreference,
+        scanMode: measurement.scanMode,
+        footLengthCm: measurement.footLengthCm,
+        footWidthCm: measurement.footWidthCm,
+        effectiveLengthCm: Number(measurement.footLengthCm) + Number(extraCm || 1.5),
+        recommendedUk: prediction?.recommended?.uk,
+        recommendedEu: prediction?.recommended?.eu,
+        recommendedUs: prediction?.recommended?.us,
+        confidence: prediction?.confidence,
+        debugPath: measurement?.debugInfo?.contour_overlay_path || null,
+      }).catch(() => {});
+
+      setSaveNotice('Recommendation generated and synced.');
+    } catch (error) {
+      setRecommendError(error?.message || 'Failed to generate recommendation.');
+    } finally {
+      setRecommendBusy(false);
+    }
+  };
+
+  const selectScanMode = (mode) => {
+    setScanMode(mode);
+    setScanError('');
+    setDepthScanStatus('Not started.');
+    setDepthConfidence(null);
+    setMeasurement((current) => (current?.scanMode === mode ? current : null));
+  };
+
+  const canContinueFromCapture =
+    Boolean(measurement) &&
+    measurement.scanMode === scanMode &&
+    Number.isFinite(Number(measurement.footLengthCm)) &&
+    Number.isFinite(Number(measurement.footWidthCm));
+
+  const markerAnnotatedImage =
+    measurement?.annotatedImageDataUri || measurement?.annotatedImageUrl || '';
+  const measurementWarnings = Array.isArray(measurement?.warnings) ? measurement.warnings : [];
+  const lowScanConfidence =
+    measurement?.scanMode === 'marker' &&
+    Number(measurement?.confidence || 0) < 0.35;
+
+  const retakeMarkerScan = () => {
+    resetScanArtifacts();
+    selectScanMode('marker');
+    setStep(3);
+  };
+
+  const switchToManualFromReview = () => {
+    resetScanArtifacts();
+    selectScanMode('manual');
+    setStep(3);
+  };
+
+  const confidence = Math.round(
+    Number(recommendation?.confidence || measurement?.confidence || 0) * 100,
+  );
 
   return (
     <div className="space-y-6">
       <section className="panel space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold">Measurements Card</h1>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => {
-              setShowMeasurementForm((current) => !current);
-              setStatusError('');
-              setStatusMessage('');
-            }}
-          >
-            {showAddMeasurementsButton ? 'Add Measurements' : 'Edit Measurements'}
-          </button>
+          <h1 className="text-2xl font-bold">AI Size Finder</h1>
+          <span className="rounded-full border border-cyan-400/70 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-200">
+            Confidence {Number.isFinite(confidence) ? confidence : 0}%
+          </span>
         </div>
-
-        {showAddMeasurementsButton ? (
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            No measurements found. Add your measurements to get size recommendations.
-          </p>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <p className="label">Gender</p>
-              <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-                {measurements?.gender || 'Unspecified'}
-              </p>
+        <div className="grid gap-2 sm:grid-cols-5">
+          {STEP_LABELS.map((label, index) => (
+            <div
+              key={label}
+              className={`rounded-xl border px-3 py-2 text-sm ${
+                index + 1 === step
+                  ? 'border-cyan-500 bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-200'
+                  : index + 1 < step
+                    ? 'border-emerald-400 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-200'
+                    : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <span className="font-semibold">{index + 1}.</span> {label}
             </div>
-            <div>
-              <p className="label">Foot Length</p>
-              <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-                {formatNumber(measurements?.length)} cm
-              </p>
-            </div>
-            <div>
-              <p className="label">Foot Width</p>
-              <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-                {formatNumber(measurements?.width, 2)} cm
-              </p>
-            </div>
-            <div>
-              <p className="label">Preferred Fit</p>
-              <p className="text-base font-medium capitalize text-slate-900 dark:text-slate-100">
-                {measurements?.preferredFit || 'regular'}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {showMeasurementForm ? (
-          <form className="grid gap-3 border-t border-slate-200 pt-4 dark:border-slate-800" onSubmit={saveMeasurementDetails}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label>
-                <span className="label">Gender</span>
-                <select
-                  className="input"
-                  value={measurementForm.gender}
-                  onChange={(event) =>
-                    setMeasurementForm((current) => ({ ...current, gender: event.target.value }))
-                  }
-                >
-                  <option value="">Select</option>
-                  <option value="male">Male</option>
-                  <option value="female">Female</option>
-                  <option value="other">Other</option>
-                </select>
-              </label>
-
-              <label>
-                <span className="label">Preferred Fit</span>
-                <select
-                  className="input"
-                  value={measurementForm.preferredFit}
-                  onChange={(event) =>
-                    setMeasurementForm((current) => ({ ...current, preferredFit: event.target.value }))
-                  }
-                >
-                  <option value="snug">Snug</option>
-                  <option value="regular">Regular</option>
-                  <option value="relaxed">Relaxed</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label>
-                <span className="label">Foot Length (cm)</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  className="input"
-                  value={measurementForm.length}
-                  onChange={(event) =>
-                    setMeasurementForm((current) => ({ ...current, length: event.target.value }))
-                  }
-                  required
-                />
-              </label>
-
-              <label>
-                <span className="label">Foot Width (cm)</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  className="input"
-                  value={measurementForm.width}
-                  onChange={(event) =>
-                    setMeasurementForm((current) => ({ ...current, width: event.target.value }))
-                  }
-                  required
-                />
-              </label>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button type="submit" className="btn-primary" disabled={savingMeasurements}>
-                {savingMeasurements ? 'Saving...' : 'Save Measurements'}
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  setShowMeasurementForm(false);
-                  setMeasurementForm(normalizeMeasurementForm(measurements));
-                  setStatusError('');
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        {(statusMessage || statusError) ? (
-          <div>
-            {statusMessage ? <p className="text-sm text-emerald-600">{statusMessage}</p> : null}
-            {statusError ? <p className="text-sm text-rose-600">{statusError}</p> : null}
-          </div>
-        ) : null}
+          ))}
+        </div>
       </section>
 
-      <section className="panel space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-2xl font-bold">Size Guide Chart</h2>
+      {step === 1 ? (
+        <section className="panel space-y-4">
+          <h2 className="text-xl font-semibold">Step 1: Preferences</h2>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label>
+              <span className="label">Gender</span>
+              <select
+                className="input"
+                value={preferences.gender}
+                onChange={(e) => setPreferences((current) => ({ ...current, gender: e.target.value }))}
+              >
+                <option>Male</option>
+                <option>Female</option>
+                <option>Unisex</option>
+              </select>
+            </label>
+            <label>
+              <span className="label">Category</span>
+              <select
+                className="input"
+                value={preferences.category}
+                onChange={(e) => setPreferences((current) => ({ ...current, category: e.target.value }))}
+              >
+                <option>Running</option>
+                <option>Sport</option>
+                <option>Formal</option>
+                <option>Sneaker</option>
+              </select>
+            </label>
+            <label>
+              <span className="label">Fit Preference</span>
+              <select
+                className="input"
+                value={preferences.fitPreference}
+                onChange={(e) =>
+                  setPreferences((current) => ({ ...current, fitPreference: e.target.value }))
+                }
+              >
+                <option>Regular</option>
+                <option>Wide</option>
+              </select>
+            </label>
+          </div>
+          <div className="flex justify-end">
+            <button className="btn-primary" onClick={() => setStep(2)}>
+              Continue
+            </button>
+          </div>
+        </section>
+      ) : null}
 
-          <div className="flex flex-wrap items-center gap-2">
-            {['UK', 'US', 'EU'].map((system) => (
-              <button
-                key={system}
-                type="button"
-                className={`rounded-lg border px-3 py-1.5 text-sm ${
-                  selectedSystem === system
-                    ? 'border-cyan-500 bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-200'
-                    : 'border-slate-300 dark:border-slate-700'
+      {step === 2 ? (
+        <section className="panel space-y-4">
+          <h2 className="text-xl font-semibold">Step 2: Mode</h2>
+          <div className="grid gap-3 md:grid-cols-3">
+            {['marker', 'depth', 'manual'].map((mode) => {
+              const title =
+                mode === 'marker' ? 'Camera Marker' : mode === 'depth' ? 'Depth Scan' : 'Manual';
+              const description =
+                mode === 'marker'
+                  ? 'Use camera + printed marker or full A4 reference.'
+                  : mode === 'depth'
+                    ? 'Use device depth sensor when available.'
+                    : 'Enter your measurements directly.';
+              return (
+                <button
+                  key={mode}
+                  onClick={() => selectScanMode(mode)}
+                  className={`rounded-xl border p-4 text-left ${
+                    scanMode === mode
+                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-900/30'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  <p className="font-semibold">{title}</p>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{description}</p>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between">
+            <button className="btn-secondary" onClick={() => setStep(1)}>
+              Back
+            </button>
+            <button className="btn-primary" onClick={() => setStep(3)}>
+              Continue
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {step === 3 ? (
+        <section className="panel space-y-4">
+          <h2 className="text-xl font-semibold">Step 3: Capture/Input</h2>
+          {scanMode === 'marker' ? (
+            <div className="space-y-4">
+              <div className="grid gap-4 lg:grid-cols-[1.05fr,0.95fr]">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/30">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Best capture setup
+                  </p>
+                  <ul className="mt-3 space-y-2 text-sm text-slate-600 dark:text-slate-300">
+                    {markerInstructions.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="rounded-2xl border border-cyan-200 bg-cyan-50/60 p-4 dark:border-cyan-900 dark:bg-cyan-950/20">
+                  <p className="text-sm font-semibold text-cyan-900 dark:text-cyan-100">
+                    Arrangement guide
+                  </p>
+                  <div className="mt-3 rounded-2xl border border-cyan-200/80 bg-white/90 p-4 dark:border-cyan-800 dark:bg-slate-950/60">
+                    <div className="relative mx-auto h-64 max-w-sm rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="absolute inset-x-10 bottom-6 h-40 rounded-[2rem] border-4 border-slate-900/80 bg-amber-900/60 dark:border-slate-100/80" />
+                      <div className="absolute left-4 top-8 h-40 w-24 rounded-lg border-4 border-dashed border-cyan-500 bg-white" />
+                      <div className="absolute right-4 top-8 h-20 w-24 rounded-lg border-4 border-dashed border-slate-400 bg-white" />
+                      <div className="absolute inset-x-14 top-4 rounded-full bg-slate-950/75 px-3 py-1 text-center text-[11px] font-semibold text-white dark:bg-slate-100/85 dark:text-slate-900">
+                        Camera directly above
+                      </div>
+                      <div className="absolute left-3 bottom-3 rounded-full bg-white/95 px-2 py-1 text-[11px] font-semibold text-cyan-700 shadow">
+                        Reference in frame
+                      </div>
+                    </div>
+                    <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">
+                      Keep the full foot and reference visible in the same frame.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 lg:grid-cols-2">
+                <div className="space-y-2">
+                  <video
+                    ref={videoRef}
+                    className="h-64 w-full rounded-xl border border-slate-300 bg-slate-100 object-cover dark:border-slate-700 dark:bg-slate-800"
+                    autoPlay
+                    muted
+                    playsInline
+                  />
+                  <canvas ref={canvasRef} className="hidden" />
+                  <div className="flex gap-2">
+                    {!cameraOn ? (
+                      <button className="btn-secondary" onClick={startCamera}>
+                        Start Camera
+                      </button>
+                    ) : (
+                      <>
+                        <button className="btn-secondary" onClick={captureFrame}>
+                          Capture
+                        </button>
+                        <button className="btn-secondary" onClick={stopCamera}>
+                          Stop
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <input
+                    className="input"
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const [file] = Array.from(e.target.files || []);
+                      loadScanFile(file);
+                    }}
+                  />
+                  {scanPreview ? (
+                    <img
+                      src={scanPreview}
+                      alt="Scan preview"
+                      className="h-64 w-full rounded-xl border border-slate-300 object-cover dark:border-slate-700"
+                    />
+                  ) : (
+                    <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-300 text-sm text-slate-500 dark:border-slate-700">
+                      Preview
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-primary" disabled={scanBusy} onClick={runMarkerScan}>
+                  {scanBusy ? 'Processing Scan...' : 'Run Marker Scan'}
+                </button>
+                <button className="btn-secondary" onClick={() => selectScanMode('manual')}>
+                  Use Manual Entry
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {scanMode === 'depth' ? (
+            <div className="space-y-4">
+              {depthSupportStatus === 'checking' ? (
+                <div className="rounded-xl border border-slate-300 p-4 dark:border-slate-700">
+                  <h3 className="text-lg font-semibold">Depth Scan</h3>
+                  <div className="mt-2 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-cyan-500" />
+                    Checking device support...
+                  </div>
+                </div>
+              ) : null}
+
+              {depthSupportStatus === 'supported' ? (
+                <div className="space-y-4 rounded-xl border border-slate-300 p-4 dark:border-slate-700">
+                  <h3 className="text-lg font-semibold">Depth Scan</h3>
+                  <ul className="space-y-1 text-sm text-slate-600 dark:text-slate-300">
+                    <li>Hold phone above foot.</li>
+                    <li>Keep foot flat on the floor.</li>
+                    <li>Move slowly until measurement stabilizes.</li>
+                  </ul>
+                  <div className="h-64 w-full rounded-xl border border-dashed border-cyan-300 bg-cyan-50/40 p-3 dark:border-cyan-700 dark:bg-cyan-900/20">
+                    <p className="text-sm font-medium text-cyan-800 dark:text-cyan-200">
+                      {depthPreviewActive ? 'Depth preview active' : 'Depth preview area'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                      {depthPreviewActive
+                        ? 'Keep the full foot in frame until capture completes.'
+                        : 'Preview is provided by native depth adapter when available.'}
+                    </p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                      <p className="label">Support</p>
+                      <p className="font-semibold text-emerald-600 dark:text-emerald-400">Available</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                      <p className="label">Scan Status</p>
+                      <p className="text-sm font-semibold">{depthScanStatus}</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                      <p className="label">Confidence</p>
+                      <p className="font-semibold">
+                        {depthConfidence !== null
+                          ? `${Math.round(Number(depthConfidence) * 100)}%`
+                          : 'Not captured'}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Adapter: <span className="font-medium">{depthAdapterKey || 'native'}</span>
+                  </p>
+                  <button className="btn-primary" disabled={scanBusy} onClick={runDepthScan}>
+                    {scanBusy ? 'Scanning...' : 'Start Scan'}
+                  </button>
+                </div>
+              ) : null}
+
+              {depthSupportStatus === 'unsupported' ? (
+                <div className="space-y-3 rounded-xl border border-slate-300 p-4 dark:border-slate-700">
+                  <h3 className="text-lg font-semibold">Depth Scan Unavailable</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    Depth scan is not available on this device.
+                  </p>
+                  {depthSupportReason ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{depthSupportReason}</p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    <button className="btn-secondary" onClick={() => selectScanMode('marker')}>
+                      Use Marker Scan
+                    </button>
+                    <button className="btn-secondary" onClick={() => selectScanMode('manual')}>
+                      Enter Measurements Manually
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Depth scan is available only on supported devices or native wrappers.
+                  </p>
+                </div>
+              ) : null}
+
+              {depthDebugEnabled ? (
+                <div className="space-y-3 rounded-xl border border-dashed border-amber-400 p-4">
+                  <h4 className="font-semibold text-amber-800 dark:text-amber-300">
+                    Developer Simulation
+                  </h4>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label>
+                      <span className="label">Simulated Depth Length (cm)</span>
+                      <input
+                        className="input"
+                        type="number"
+                        value={simulatedDepthLength}
+                        onChange={(e) => setSimulatedDepthLength(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span className="label">Simulated Depth Width (cm)</span>
+                      <input
+                        className="input"
+                        type="number"
+                        value={simulatedDepthWidth}
+                        onChange={(e) => setSimulatedDepthWidth(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <button className="btn-secondary" disabled={scanBusy} onClick={runSimulatedDepthScan}>
+                    {scanBusy ? 'Submitting...' : 'Submit Simulated Depth Payload'}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {scanMode === 'manual' ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label>
+                <span className="label">Manual Length (cm)</span>
+                <input
+                  className="input"
+                  type="number"
+                  value={manualLength}
+                  onChange={(e) => setManualLength(e.target.value)}
+                />
+              </label>
+              <label>
+                <span className="label">Manual Width (cm)</span>
+                <input
+                  className="input"
+                  type="number"
+                  value={manualWidth}
+                  onChange={(e) => setManualWidth(e.target.value)}
+                />
+              </label>
+              <div className="sm:col-span-2">
+                <button className="btn-primary" onClick={useManual}>
+                  Use Manual Measurements
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {scanError ? <p className="text-sm text-rose-600">{scanError}</p> : null}
+          <div className="flex items-center justify-between">
+            <button className="btn-secondary" onClick={() => setStep(2)}>
+              Back
+            </button>
+            <button
+              className="btn-primary"
+              disabled={!canContinueFromCapture}
+              onClick={() => setStep(4)}
+            >
+              Continue
+            </button>
+          </div>
+        </section>
+      ) : null}
+      {step === 4 ? (
+        <section className="panel space-y-4">
+          <h2 className="text-xl font-semibold">Step 4: Review</h2>
+          {measurement ? (
+            <>
+              {measurement.scanMode === 'marker' ? (
+                <div className="space-y-3">
+                  <h3 className="text-lg font-semibold">Review your scan</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    Check whether heel, toe, length line, and width line are aligned with your foot before continuing.
+                  </p>
+                  {markerAnnotatedImage ? (
+                    <img
+                      src={markerAnnotatedImage}
+                      alt="Annotated foot scan with measurement lines"
+                      className="max-h-[28rem] w-full rounded-xl border border-slate-300 object-contain dark:border-slate-700"
+                    />
+                  ) : (
+                    <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-300 text-sm text-slate-500 dark:border-slate-700">
+                      Annotated preview unavailable for this scan. Retake for a clearer result.
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              <div
+                className={`grid gap-3 ${
+                  measurement.scanMode === 'marker' ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
                 }`}
-                onClick={() => setSelectedSystem(system)}
               >
-                {system}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label>
-            <span className="label">Gender</span>
-            <select
-              className="input"
-              value={selectedGender}
-              onChange={(event) => setSelectedGender(event.target.value)}
-            >
-              {sizeChartOptions.genders.map((gender) => (
-                <option key={gender} value={gender}>
-                  {gender}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span className="label">Width</span>
-            <select
-              className="input"
-              value={selectedWidthLabel}
-              onChange={(event) => setSelectedWidthLabel(event.target.value)}
-            >
-              {sizeChartOptions.widths.map((width) => (
-                <option key={width} value={width}>
-                  {width}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {sizeChartLoading ? <p className="text-sm text-slate-600 dark:text-slate-300">Loading size chart...</p> : null}
-        {sizeChartError ? <p className="text-sm text-rose-600">{sizeChartError}</p> : null}
-
-        {!sizeChartLoading && !sizeChartError ? (
-          <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="min-w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-left dark:border-slate-800 dark:bg-slate-900">
-                  <th className="px-3 py-2">{selectedSystem} Size</th>
-                  <th className="px-3 py-2">Foot Length (cm)</th>
-                  <th className="px-3 py-2">Foot Width (cm)</th>
-                  <th className="px-3 py-2">Width Label</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleSizeRows.map((row) => (
-                  <tr key={`${row.system}-${row.gender}-${row.widthLabel}-${row.sizeLabel}`} className="border-b border-slate-100 dark:border-slate-800/70">
-                    <td className="px-3 py-2 font-medium">{row.sizeLabel}</td>
-                    <td className="px-3 py-2">{formatNumber(row.footLengthCm)}</td>
-                    <td className="px-3 py-2">{formatNumber(row.footWidthCm, 2)}</td>
-                    <td className="px-3 py-2">{row.widthLabel}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : null}
-      </section>
-
-      <section className="panel space-y-4">
-        <h2 className="text-2xl font-bold">Fit Recommendations</h2>
-
-        {!hasMeasurements(measurements) ? (
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Add measurements to generate size recommendations and confidence.
-          </p>
-        ) : apiRecommendationLoading ? (
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Getting ML prediction from the Fit API...
-          </p>
-        ) : apiRecommendationError ? (
-          <p className="text-sm text-rose-600">
-            ML prediction unavailable: {apiRecommendationError}
-          </p>
-        ) : !apiRecommendation ? (
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            No recommendation available yet.
-          </p>
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
-                <p className="label">Recommended UK</p>
-                <p className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                  {apiRecommendation.recommendedSizeUK || '-'}
-                </p>
+                <div>
+                  <p className="label">Mode</p>
+                  <p className="font-semibold capitalize">{measurement.scanMode}</p>
+                </div>
+                <div>
+                  <p className="label">Length</p>
+                  <p className="font-semibold">{formatNum(measurement.footLengthCm)} cm</p>
+                </div>
+                <div>
+                  <p className="label">Width</p>
+                  <p className="font-semibold">{formatNum(measurement.footWidthCm)} cm</p>
+                </div>
+                <div>
+                  <p className="label">Confidence</p>
+                  <p className="font-semibold">
+                    {Math.round(Number(measurement.confidence || 0) * 100)}%
+                  </p>
+                </div>
+                {measurement.scanMode === 'marker' ? (
+                  <div>
+                    <p className="label">Reference</p>
+                    <p className="font-semibold uppercase">{measurement.referenceType || '-'}</p>
+                  </div>
+                ) : null}
               </div>
-              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
-                <p className="label">Recommended US</p>
-                <p className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                  {chartRecommendation?.us || '-'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
-                <p className="label">Recommended EU</p>
-                <p className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                  {chartRecommendation?.eu || '-'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
-                <p className="label">Return Risk</p>
-                <p className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                  {apiRecommendation.riskLevel}
-                </p>
-              </div>
-            </div>
 
-            <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
-              <p className="label">Confidence</p>
-              <p className="text-xl font-bold text-cyan-700 dark:text-cyan-300">
-                {apiConfidencePercent ?? 0}%
-              </p>
-            </div>
+              {measurementWarnings.length ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-100">
+                  <p className="font-semibold">Scan quality warnings</p>
+                  <ul className="mt-2 list-disc pl-5">
+                    {measurementWarnings.map((warning, index) => (
+                      <li key={`${warning}-${index}`}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
 
-            <div>
-              <p className="mb-2 text-sm font-semibold text-slate-800 dark:text-slate-200">Why this size</p>
-              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-300">
-                {[
-                  `ML model prediction on category "${apiCategory}" returned UK ${apiRecommendation.recommendedSizeUK}.`,
-                  `Model confidence is ${apiConfidencePercent ?? 0}% with ${apiRecommendation.riskLevel} return risk.`,
-                  ...(chartRecommendation?.reasons || []),
-                ].map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
-            </div>
-          </>
-        )}
-      </section>
+              {lowScanConfidence ? (
+                <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-700 dark:bg-rose-900/20 dark:text-rose-200">
+                  This scan may be inaccurate. Please retake the image with less lower leg visible and keep the camera directly above the foot.
+                </div>
+              ) : null}
+
+              {measurement.scanMode === 'marker' ? (
+                <div className="rounded-xl border border-slate-200 p-3 text-sm text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                  <p className="font-medium">Rescan tips</p>
+                  <p>
+                    Keep the full reference visible. Show only a small area above the ankle.
+                  </p>
+                  <p>
+                    Avoid shadows and blur. Keep the full reference visible and capture from directly above.
+                  </p>
+                </div>
+              ) : null}
+
+              <label className="block max-w-xs">
+                <span className="label">Allowance / Extra (cm)</span>
+                <input
+                  className="input"
+                  type="number"
+                  value={extraCm}
+                  onChange={(e) => setExtraCm(e.target.value)}
+                />
+              </label>
+              {recommendError ? <p className="text-sm text-rose-600">{recommendError}</p> : null}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn-secondary" onClick={() => setStep(3)}>
+                    Back
+                  </button>
+                  {measurement.scanMode === 'marker' ? (
+                    <>
+                      <button className="btn-secondary" onClick={retakeMarkerScan}>
+                        Retake Scan
+                      </button>
+                      <button className="btn-secondary" onClick={switchToManualFromReview}>
+                        Switch to Manual Entry
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                <button
+                  className="btn-primary"
+                  disabled={recommendBusy || lowScanConfidence}
+                  onClick={getRecommendation}
+                >
+                  {recommendBusy
+                    ? 'Predicting...'
+                    : lowScanConfidence
+                      ? 'Retake Required'
+                      : 'Get Recommendation'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-600 dark:text-slate-300">No measurement yet.</p>
+          )}
+        </section>
+      ) : null}
+
+      {step === 5 ? (
+        <section className="panel space-y-4">
+          <h2 className="text-xl font-semibold">Step 5: Result</h2>
+          {recommendation ? (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                  <p className="label">UK</p>
+                  <p className="text-xl font-bold text-cyan-700 dark:text-cyan-300">
+                    {recommendation.recommended?.uk ?? '-'}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                  <p className="label">EU</p>
+                  <p className="text-xl font-bold">{recommendation.recommended?.eu ?? '-'}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                  <p className="label">US</p>
+                  <p className="text-xl font-bold">{recommendation.recommended?.us ?? '-'}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                  <p className="label">Confidence</p>
+                  <p className="text-xl font-bold">
+                    {Math.round(Number(recommendation.confidence || 0) * 100)}%
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-3 text-sm text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                <p>
+                  Length: {formatNum(recommendation.inputs_used?.foot_length_cm || recommendation.inputsUsed?.foot_length_cm)} cm
+                </p>
+                <p>
+                  Width: {formatNum(recommendation.inputs_used?.foot_width_cm || recommendation.inputsUsed?.foot_width_cm)} cm
+                </p>
+                <p>
+                  Effective Length: {formatNum(recommendation.inputs_used?.effective_length_cm || recommendation.inputsUsed?.effective_length_cm)} cm
+                </p>
+                <p>Message: {recommendation.message}</p>
+              </div>
+              {saveNotice ? <p className="text-sm text-emerald-600">{saveNotice}</p> : null}
+              <div className="flex flex-wrap gap-2">
+                <Link className="btn-primary" to={shopLink}>
+                  Shop Matching Products
+                </Link>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    setStep(1);
+                    setMeasurement(null);
+                    setRecommendation(null);
+                  }}
+                >
+                  Start New Scan
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-600 dark:text-slate-300">No recommendation yet.</p>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 }

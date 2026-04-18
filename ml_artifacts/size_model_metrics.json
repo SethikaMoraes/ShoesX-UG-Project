@@ -1,0 +1,116 @@
+{
+  "model_version": "size-model-20260325111406",
+  "best_model_name": "random_forest",
+  "dataset_source": "C:\\Users\\User\\Desktop\\UG\\DataSet\\dataset.csv",
+  "splits": {
+    "train_rows": 22187,
+    "validation_rows": 4755,
+    "test_rows": 4755,
+    "train_plus_validation_rows": 26942
+  },
+  "candidate_validation_metrics": {
+    "random_forest": {
+      "mae": {
+        "target_UK_size": 0.0008002826755044807,
+        "target_EU_size": 0.002848370383267878,
+        "target_US_size": 0.0008370824512632454
+      },
+      "rmse": {
+        "target_UK_size": 0.01444449054029984,
+        "target_EU_size": 0.04433348985646758,
+        "target_US_size": 0.01438843680600933
+      },
+      "exact_match_rate": {
+        "target_UK_size": 0.9987381703470032,
+        "target_EU_size": 0.9974763406940063,
+        "target_US_size": 0.9987381703470032
+      },
+      "within_0_5_rate": {
+        "target_UK_size": 1.0,
+        "target_EU_size": 0.9974763406940063,
+        "target_US_size": 1.0
+      },
+      "within_1_0_rate": {
+        "target_UK_size": 1.0,
+        "target_EU_size": 1.0,
+        "target_US_size": 1.0
+      },
+      "summary": {
+        "mean_mae": 0.0014952451700118682,
+        "mean_rmse": 0.024388805734258917,
+        "mean_exact_match_rate": 0.998317560462671,
+        "mean_within_0_5_rate": 0.9991587802313354,
+        "mean_within_1_0_rate": 1.0
+      }
+    },
+    "hist_gradient_boosting": {
+      "mae": {
+        "target_UK_size": 0.00880660172903729,
+        "target_EU_size": 0.014723930592406115,
+        "target_US_size": 0.009853317965499526
+      },
+      "rmse": {
+        "target_UK_size": 0.03755076447120746,
+        "target_EU_size": 0.07815015133779762,
+        "target_US_size": 0.03924452254730767
+      },
+      "exact_match_rate": {
+        "target_UK_size": 0.9926393270241851,
+        "target_EU_size": 0.9913774973711882,
+        "target_US_size": 0.9917981072555205
+      },
+      "within_0_5_rate": {
+        "target_UK_size": 1.0,
+        "target_EU_size": 0.9913774973711882,
+        "target_US_size": 1.0
+      },
+      "within_1_0_rate": {
+        "target_UK_size": 1.0,
+        "target_EU_size": 1.0,
+        "target_US_size": 1.0
+      },
+      "summary": {
+        "mean_mae": 0.011127950095647645,
+        "mean_rmse": 0.05164847945210425,
+        "mean_exact_match_rate": 0.991938310550298,
+        "mean_within_0_5_rate": 0.9971258324570628,
+        "mean_within_1_0_rate": 1.0
+      }
+    }
+  },
+  "test_metrics": {
+    "mae": {
+      "target_UK_size": 0.0009884869756222295,
+      "target_EU_size": 0.0020552523387203855,
+      "target_US_size": 0.0010604663031191593
+    },
+    "rmse": {
+      "target_UK_size": 0.016506481988793544,
+      "target_EU_size": 0.035109623129831444,
+      "target_US_size": 0.01656214797780004
+    },
+    "exact_match_rate": {
+      "target_UK_size": 0.9985278654048371,
+      "target_EU_size": 0.9985278654048371,
+      "target_US_size": 0.9985278654048371
+    },
+    "within_0_5_rate": {
+      "target_UK_size": 1.0,
+      "target_EU_size": 0.9985278654048371,
+      "target_US_size": 1.0
+    },
+    "within_1_0_rate": {
+      "target_UK_size": 1.0,
+      "target_EU_size": 1.0,
+      "target_US_size": 1.0
+    },
+    "summary": {
+      "mean_mae": 0.0013680685391539247,
+      "mean_rmse": 0.02272608436547501,
+      "mean_exact_match_rate": 0.9985278654048372,
+      "mean_within_0_5_rate": 0.9995092884682789,
+      "mean_within_1_0_rate": 1.0
+    }
+  },
+  "generated_at_utc": "2026-03-25T11:14:07.645778+00:00"
+}

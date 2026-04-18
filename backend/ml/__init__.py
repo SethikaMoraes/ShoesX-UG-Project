@@ -1,1 +1,2 @@
-"""ML package for ShoesX fit prediction."""
+"""ML training utilities for ShoesX."""
+

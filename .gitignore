@@ -8,4 +8,7 @@ dist/
 !.env.example
 __pycache__/
 *.pyc
+.pytest_cache/
 ml_artifacts/model.pkl
+backend/debug_scans/
+ngrok.yml

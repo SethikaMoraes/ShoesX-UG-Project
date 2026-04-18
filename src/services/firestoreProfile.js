@@ -19,6 +19,7 @@ const normalizeMeasurements = (value) => ({
   length: Number(value?.length) || 0,
   width: Number(value?.width) || 0,
   preferredFit: String(value?.preferredFit || value?.preferred_fit || 'regular'),
+  category: String(value?.category || ''),
   updatedAt: value?.updatedAt || value?.updated_at || new Date().toISOString(),
 });
 

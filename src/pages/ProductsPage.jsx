@@ -10,6 +10,19 @@ import { useFavourites } from '../context/FavouritesContext';
 import { useProducts } from '../context/ProductsContext';
 
 const normalizeText = (value) => String(value || '').toLowerCase();
+const parseUkSizeNumber = (value) => {
+  const match = String(value || '').match(/(\d+(\.\d+)?)/);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isFinite(number) ? number : null;
+};
+
+const getProductUkSizes = (product) => {
+  const options = Array.isArray(product?.sizeOptions) ? product.sizeOptions : [];
+  return options
+    .map((size) => parseUkSizeNumber(size))
+    .filter((size) => Number.isFinite(size));
+};
 
 const sortProducts = (products, sortBy) => {
   const list = [...products];
@@ -40,6 +53,8 @@ export default function ProductsPage() {
   const searchQuery = normalizeText(searchParams.get('q'));
   const priceFilter = normalizeText(searchParams.get('price'));
   const urlCategory = resolveCategoryOption(searchParams.get('category') || 'All');
+  const requestedSizeLabel = String(searchParams.get('size') || '').trim();
+  const requestedUkSize = parseUkSizeNumber(requestedSizeLabel);
 
   useEffect(() => {
     setSelectedCategory(resolveCategoryOption(urlCategory));
@@ -74,7 +89,7 @@ export default function ProductsPage() {
   };
 
   const filteredProducts = useMemo(() => {
-    return products.filter((product) => {
+    const baseFiltered = products.filter((product) => {
       const searchIndex = [product.name, product.category, product.shortDescription, product.description]
         .map((item) => normalizeText(item))
         .join(' ');
@@ -94,12 +109,41 @@ export default function ProductsPage() {
 
       return matchesQuery && matchesCategory && matchesPickup && matchesPrice;
     });
-  }, [products, pickUpToday, priceFilter, searchQuery, selectedCategory]);
+    if (!Number.isFinite(requestedUkSize)) {
+      return baseFiltered;
+    }
+
+    const withSize = baseFiltered
+      .map((product) => {
+        const sizes = getProductUkSizes(product);
+        if (!sizes.length) return null;
+        const exact = sizes.some((size) => Math.abs(size - requestedUkSize) < 0.001);
+        const minDiff = Math.min(...sizes.map((size) => Math.abs(size - requestedUkSize)));
+        return { product, exact, minDiff };
+      })
+      .filter(Boolean);
+
+    if (!withSize.length) return baseFiltered;
+
+    const exactMatches = withSize.filter((item) => item.exact).map((item) => item.product);
+    if (exactMatches.length) return exactMatches;
+
+    const nearestDiff = Math.min(...withSize.map((item) => item.minDiff));
+    return withSize
+      .filter((item) => item.minDiff <= nearestDiff + 0.5)
+      .map((item) => item.product);
+  }, [pickUpToday, priceFilter, products, requestedUkSize, searchQuery, selectedCategory]);
 
   const sortedProducts = useMemo(() => sortProducts(filteredProducts, sortBy), [filteredProducts, sortBy]);
 
   return (
     <div className="space-y-6">
+      {Number.isFinite(requestedUkSize) ? (
+        <div className="rounded-xl border border-cyan-400/50 bg-cyan-50 px-4 py-3 text-sm text-cyan-800 dark:bg-cyan-900/20 dark:text-cyan-200">
+          Filtering products for recommended size <strong>UK {requestedUkSize}</strong>. If no exact match is in stock, nearest sizes are shown.
+        </div>
+      ) : null}
+
       <ShopTopBar
         searchValue={searchInput}
         onSearchChange={setSearchInput}

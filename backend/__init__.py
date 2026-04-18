@@ -1,0 +1,2 @@
+"""ShoesX backend package."""
+
