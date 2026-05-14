@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { hasSupabaseConfig, requireSupabase } from '../lib/supabase';
+import { getProductStockBySize } from '../data/products';
 import { useAuth } from './AuthContext';
 import { useProducts } from './ProductsContext';
 
@@ -19,6 +20,7 @@ const normalizeQty = (value, fallback = 1) => {
 };
 
 const idsMatch = (left, right) => String(left) === String(right);
+const getAvailableStock = (product, size) => Number(getProductStockBySize(product)[String(size || 'UK 8')]) || 0;
 
 export function CartProvider({ children }) {
   const { user } = useAuth();
@@ -118,6 +120,8 @@ export function CartProvider({ children }) {
     if (!target) return false;
 
     const nextQty = normalizeQty(qty);
+    const availableStock = getAvailableStock(target, size);
+    if (availableStock <= 0) return false;
 
     setItems((current) => {
       const index = current.findIndex(
@@ -125,9 +129,11 @@ export function CartProvider({ children }) {
       );
       if (index >= 0) {
         const next = [...current];
+        const cappedQty = Math.min(normalizeQty(Number(next[index].qty || 0) + nextQty), availableStock);
+        if (cappedQty === Number(next[index].qty || 0)) return current;
         next[index] = {
           ...next[index],
-          qty: normalizeQty(Number(next[index].qty || 0) + nextQty),
+          qty: cappedQty,
         };
         return next;
       }
@@ -138,7 +144,7 @@ export function CartProvider({ children }) {
           id: createItemId(),
           productId: String(target.id),
           size,
-          qty: nextQty,
+          qty: Math.min(nextQty, availableStock),
           unitPrice: Number(target.priceNum) || 0,
           addedAt: new Date().toISOString(),
         },
@@ -160,7 +166,15 @@ export function CartProvider({ children }) {
     }
 
     setItems((current) =>
-      current.map((item) => (item.id === itemId ? { ...item, qty: normalizeQty(nextQty) } : item)),
+      current.map((item) => {
+        if (item.id !== itemId) return item;
+        const target = products.find((product) => idsMatch(product.id, item.productId));
+        const availableStock = getAvailableStock(target, item.size);
+        return {
+          ...item,
+          qty: availableStock > 0 ? Math.min(normalizeQty(nextQty), availableStock) : normalizeQty(nextQty),
+        };
+      }),
     );
   };
 
@@ -174,12 +188,15 @@ export function CartProvider({ children }) {
       const product = productMap.get(String(item.productId)) || null;
       const unitPrice = Number(product?.priceNum ?? item.unitPrice ?? 0);
       const qty = normalizeQty(item.qty);
+      const availableStock = getAvailableStock(product, item.size);
 
       return {
         ...item,
         qty,
         product,
         unitPrice,
+        availableStock,
+        isStockExceeded: availableStock > 0 ? qty > availableStock : true,
         lineTotal: unitPrice * qty,
       };
     });

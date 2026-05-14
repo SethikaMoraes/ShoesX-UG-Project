@@ -9,6 +9,8 @@ export const PRODUCT_IMAGE_PLACEHOLDER = '/assets/product-placeholder.svg';
 
 const FALLBACK_SIZE = 'UK 8';
 const FALLBACK_CATEGORY = 'Sport';
+const DEFAULT_STOCK_PER_SIZE = 6;
+//allowed 3D model assets - product records can point only to these GLB files.
 const MODEL_OPTIONS = new Set(['/models/shoe.glb', '/models/formal.glb', '/models/court.glb', '/models/trail.glb']);
 
 const toList = (value) => {
@@ -54,7 +56,7 @@ const flattenSizeMap = (sizesObject) => {
   );
 };
 
-const normalizeSizeOptions = (sizes) => {
+export const normalizeSizeOptions = (sizes) => {
   if (Array.isArray(sizes)) {
     return sizes.map((size) => String(size).trim()).filter(Boolean);
   }
@@ -97,6 +99,59 @@ const collapseSizeLabel = (options) => {
 
   if (!isRange) return options.join(', ');
   return `${system} ${sortedValues[0]}-${sortedValues[sortedValues.length - 1]}`;
+};
+
+const normalizeSizeKey = (value) =>
+  String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+
+const parseStockBySize = (value) => {
+  if (!value) return {};
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    return value;
+  }
+  return {};
+};
+
+const normalizeStockValue = (value) => {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, Math.round(parsed));
+};
+
+const buildStockBySize = (stockSource, sizeOptions) => {
+  const parsedStock = parseStockBySize(stockSource);
+  const explicitEntries = Object.entries(parsedStock)
+    .map(([size, qty]) => [normalizeSizeKey(size), normalizeStockValue(qty)])
+    .filter(([size]) => Boolean(size));
+  const explicitStock = new Map(explicitEntries);
+  const hasExplicitStock = explicitStock.size > 0;
+  const fallbackOptions =
+    sizeOptions.length > 0
+      ? sizeOptions
+      : Object.keys(parsedStock)
+          .map((size) => String(size).trim())
+          .filter(Boolean);
+
+  return fallbackOptions.reduce((acc, size) => {
+    const normalizedKey = normalizeSizeKey(size);
+    acc[size] = explicitStock.has(normalizedKey)
+      ? explicitStock.get(normalizedKey)
+      : hasExplicitStock
+        ? 0
+        : DEFAULT_STOCK_PER_SIZE;
+    return acc;
+  }, {});
 };
 
 const normalizePriceNumber = (product) => {
@@ -204,7 +259,13 @@ export const generateProductId = (seed = 'product') => {
 
 export const normalizeProduct = (product = {}) => {
   const priceNum = normalizePriceNumber(product);
-  const sizeOptions = normalizeSizeOptions(product.sizeOptions ?? product.sizes);
+  const explicitSizeOptions = normalizeSizeOptions(product.sizeOptions ?? product.sizes);
+  const sizeOptions =
+    explicitSizeOptions.length > 0
+      ? explicitSizeOptions
+      : Object.keys(parseStockBySize(product.stockBySize ?? product.stock_by_size))
+          .map((size) => String(size).trim())
+          .filter(Boolean);
   const sizeLabel =
     typeof product.sizes === 'string' && product.sizes.trim()
       ? product.sizes.trim()
@@ -223,6 +284,8 @@ export const normalizeProduct = (product = {}) => {
   const badges = normalizeBadges(product);
   const fitScore = Number(product.fitScore ?? product.aiFit);
   const rating = Number(product.rating);
+  const stockBySize = buildStockBySize(product.stockBySize ?? product.stock_by_size, sizeOptions);
+  const totalStock = Object.values(stockBySize).reduce((sum, count) => sum + normalizeStockValue(count), 0);
 
   const description = String(product.description || '').trim();
   const shortDescription = String(product.shortDescription || description).trim();
@@ -249,6 +312,8 @@ export const normalizeProduct = (product = {}) => {
     badges,
     badge: badges[0] || 'Featured',
     logistics: badges.slice(1),
+    stockBySize,
+    totalStock,
     modelUrl: normalizeModelPath(product.modelUrl, category),
   };
 };
@@ -258,10 +323,25 @@ export const getProductImage = (product) =>
 
 export const getProductSizeOptions = (product) => {
   const options = normalizeSizeOptions(product?.sizeOptions ?? product?.sizes);
-  return options.length > 0 ? options : [FALLBACK_SIZE];
+  if (options.length > 0) return options;
+
+  const stockSizes = Object.keys(parseStockBySize(product?.stockBySize ?? product?.stock_by_size))
+    .map((size) => String(size).trim())
+    .filter(Boolean);
+  return stockSizes.length > 0 ? stockSizes : [FALLBACK_SIZE];
 };
 
-export const getProductDefaultSize = (product) => getProductSizeOptions(product)[0] || FALLBACK_SIZE;
+export const getProductDefaultSize = (product) => {
+  const sizeOptions = getProductSizeOptions(product);
+  const stockBySize = getProductStockBySize(product);
+  return sizeOptions.find((size) => Number(stockBySize[size] || 0) > 0) || sizeOptions[0] || FALLBACK_SIZE;
+};
+
+export const getProductStockBySize = (product) =>
+  buildStockBySize(product?.stockBySize ?? product?.stock_by_size, getProductSizeOptions(product));
+
+export const getProductTotalStock = (product) =>
+  Object.values(getProductStockBySize(product)).reduce((sum, count) => sum + normalizeStockValue(count), 0);
 
 export const loadProductsFromStorage = () => {
   return DEFAULT_PRODUCTS.map((product) => normalizeProduct(product));

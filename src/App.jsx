@@ -6,6 +6,7 @@ import About from './pages/About';
 import BlogPage from './pages/BlogPage';
 import Contact from './pages/Contact';
 import CustomOrder from './pages/CustomOrder';
+import CheckoutPage from './pages/CheckoutPage';
 import Favourites from './pages/Favourites';
 import Feedback from './pages/Feedback';
 import FaqPage from './pages/FaqPage';
@@ -44,6 +45,7 @@ export default function App() {
             <Route path="/returns" element={<ReturnPolicy />} />
             <Route path="/contact" element={<Contact />} />
             <Route path="/custom-order" element={<CustomOrder />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
             <Route path="/feedback" element={<Feedback />} />
             <Route path="/faq" element={<FaqPage />} />
             <Route path="/order-status" element={<OrderStatus />} />

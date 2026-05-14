@@ -1,5 +1,7 @@
 import ModelCard from './ModelCard';
 
+//3D model gallery data - the four GLB assets available in the public/models folder.
+// VIVA-SHOW: 3D assets list. These GLB shoe models are loaded from public/models for the gallery.
 const models = [
   {
     title: 'Sneaker',

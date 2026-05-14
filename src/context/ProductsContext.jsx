@@ -38,6 +38,7 @@ export function ProductsProvider({ children }) {
       modelUrl: row.model_url,
       badge: row.badge,
       logistics: row.logistics,
+      stockBySize: row.stock_by_size,
       fitScore: row.fit_score,
       aiFit: row.ai_fit,
       rating: row.rating,
@@ -63,6 +64,10 @@ export function ProductsProvider({ children }) {
       model_url: String(normalized.modelUrl || '').trim() || null,
       badge: String(normalized.badge || '').trim() || null,
       logistics: Array.isArray(normalized.logistics) ? normalized.logistics : [],
+      stock_by_size:
+        normalized.stockBySize && typeof normalized.stockBySize === 'object' && !Array.isArray(normalized.stockBySize)
+          ? normalized.stockBySize
+          : {},
       fit_score: Number(normalized.fitScore ?? normalized.aiFit ?? 90),
       ai_fit: Number(normalized.aiFit ?? normalized.fitScore ?? 90),
       rating: Number(normalized.rating || 0),
@@ -82,6 +87,7 @@ export function ProductsProvider({ children }) {
 
     try {
       const client = requireSupabase();
+      // VIVA-SHOW: Products database read. The shop catalog loads product rows from Supabase here.
       const { data, error: loadError } = await client
         .from('products')
         .select('*')
@@ -110,6 +116,7 @@ export function ProductsProvider({ children }) {
 
     if (hasSupabaseConfig) {
       const client = requireSupabase();
+      // VIVA-SHOW: Admin product create/update. Product management writes to Supabase here.
       const { error: upsertError } = await client
         .from('products')
         .upsert(mapProductToRow(nextProduct), { onConflict: 'id' });
@@ -131,6 +138,7 @@ export function ProductsProvider({ children }) {
 
     if (hasSupabaseConfig) {
       const client = requireSupabase();
+      // VIVA-SHOW: Admin product edit. Updates are persisted to the products table here.
       const { error: updateError } = await client
         .from('products')
         .update(mapProductToRow(nextProduct))
@@ -151,6 +159,7 @@ export function ProductsProvider({ children }) {
   const deleteProduct = async (productId) => {
     if (hasSupabaseConfig) {
       const client = requireSupabase();
+      // VIVA-SHOW: Admin product delete. Removed products are deleted from Supabase here.
       const { error: deleteError } = await client
         .from('products')
         .delete()

@@ -12,6 +12,7 @@ const navItems = [
   { to: '/products', label: 'Shop' },
   { to: '/custom-order', label: 'Custom Order' },
   { to: '/fit-assurance', label: 'Fit Assurance' },
+  { to: '/faq', label: 'FAQ' },
   { to: '/3d-view', label: '3D View' },
 ];
 

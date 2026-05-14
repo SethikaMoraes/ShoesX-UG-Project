@@ -18,6 +18,7 @@ export function SiteProvider({ children }) {
   const [theme, setTheme] = useState('light');
   const [measurements, setMeasurements] = useState(null);
   const [sizeHistory, setSizeHistory] = useState([]);
+  const [popup, setPopup] = useState(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -106,6 +107,16 @@ export function SiteProvider({ children }) {
     saveTheme();
   }, [theme, user?.uid]);
 
+  useEffect(() => {
+    if (!popup?.id) return undefined;
+
+    const timeoutId = window.setTimeout(() => {
+      setPopup((current) => (current?.id === popup.id ? null : current));
+    }, Number(popup.duration) > 0 ? Number(popup.duration) : 3200);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [popup]);
+
   const toggleTheme = () => {
     setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
   };
@@ -116,6 +127,7 @@ export function SiteProvider({ children }) {
       length: Number(payload.length) || 0,
       width: Number(payload.width) || 0,
       preferredFit: payload.preferredFit || 'regular',
+      category: payload.category || '',
       lastUpdated: new Date().toISOString(),
     };
     setMeasurements(next);
@@ -131,18 +143,21 @@ export function SiteProvider({ children }) {
 
     if (user?.uid && hasSupabaseConfig) {
       const client = requireSupabase();
-      client
-        .from('size_history')
-        .insert({
-          id: event.id,
-          user_id: user.uid,
-          product_id: String(event.productId || ''),
-          product_name: String(event.productName || ''),
-          size: String(event.size || ''),
-          color: String(event.color || ''),
-          created_at: event.createdAt,
-        })
-        .catch(() => {});
+      void (async () => {
+        try {
+          await client.from('size_history').insert({
+            id: event.id,
+            user_id: user.uid,
+            product_id: String(event.productId || ''),
+            product_name: String(event.productName || ''),
+            size: String(event.size || ''),
+            color: String(event.color || ''),
+            created_at: event.createdAt,
+          });
+        } catch {
+          // Keep local history even if the remote write fails.
+        }
+      })();
     }
   };
 
@@ -151,8 +166,34 @@ export function SiteProvider({ children }) {
 
     if (user?.uid && hasSupabaseConfig) {
       const client = requireSupabase();
-      client.from('size_history').delete().eq('user_id', user.uid).catch(() => {});
+      void (async () => {
+        try {
+          await client.from('size_history').delete().eq('user_id', user.uid);
+        } catch {
+          // Keep the local clear even if the remote delete fails.
+        }
+      })();
     }
+  };
+
+  const showPopup = ({ title = '', message = '', variant = 'success', duration = 4500 } = {}) => {
+    const nextPopup = {
+      id: createEventId(),
+      title: String(title || '').trim(),
+      message: String(message || '').trim(),
+      variant: variant === 'error' ? 'error' : variant === 'info' ? 'info' : 'success',
+      duration,
+    };
+
+    setPopup(nextPopup);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('shoesx-popup', { detail: nextPopup }));
+    }
+  };
+
+  const dismissPopup = () => {
+    setPopup(null);
   };
 
   const value = useMemo(
@@ -165,8 +206,11 @@ export function SiteProvider({ children }) {
       sizeHistory,
       addSizeHistory,
       clearSizeHistory,
+      popup,
+      showPopup,
+      dismissPopup,
     }),
-    [theme, measurements, sizeHistory],
+    [theme, measurements, popup, sizeHistory],
   );
 
   return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>;

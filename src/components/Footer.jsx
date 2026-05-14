@@ -10,6 +10,7 @@ const siteLinks = [
 
 const supportLinks = [
   { title: 'Contact Us', to: '/contact' },
+  { title: 'FAQ', to: '/faq' },
   { title: 'Terms of Service', to: '/terms' },
   { title: 'Privacy Policy', to: '/privacy' },
   { title: 'Return Policy', to: '/returns' },

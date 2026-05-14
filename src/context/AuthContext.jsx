@@ -54,6 +54,7 @@ const getProfileByUserId = async (client, userId) => {
   if (!uid) return null;
 
   try {
+    // VIVA-SHOW: Auth connects to the database here to read the user's profile and role.
     const { data, error } = await client
       .from('users_profile')
       .select('username,role,email')
@@ -71,6 +72,8 @@ const syncUsersProfile = async (client, authUser, role, username = '') => {
   const uid = String(authUser?.id || '').trim();
   if (!uid) return;
 
+  // VIVA-SHOW: After Supabase Auth logs someone in, this keeps the users_profile table
+  // synced so the rest of the app can show profile details and admin/user roles.
   // Keep users_profile in sync for admin/user dashboards and role-aware UI.
   const payload = {
     id: uid,
@@ -141,6 +144,7 @@ export function AuthProvider({ children }) {
       setAuthError('');
 
       try {
+        // VIVA-SHOW: On page load, Supabase Auth restores the current browser session.
         const { data, error } = await client.auth.getSession();
         if (error) {
           throw error;
@@ -162,6 +166,7 @@ export function AuthProvider({ children }) {
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((_event, session) => {
+      // VIVA-SHOW: This listener updates the React app whenever login/logout changes.
       syncAuthState(session?.user || null).finally(() => {
         // Guard against event timing where auth callback fires before initial getSession resolves.
         markInitialized();
@@ -195,6 +200,7 @@ export function AuthProvider({ children }) {
     try {
       const client = requireSupabaseAuth();
       setAuthError('');
+      // VIVA-SHOW: This is the actual Supabase Auth login call for email/password users.
       const { data, error } = await client.auth.signInWithPassword({
         email: nextEmail,
         password: nextPassword,
@@ -239,6 +245,7 @@ export function AuthProvider({ children }) {
       const client = requireSupabaseAuth();
       setAuthError('');
       const defaultUsername = nextUsername || nextEmail.split('@')[0] || 'User';
+      // VIVA-SHOW: This is the actual Supabase Auth signup call that creates a new user.
       const { data, error } = await client.auth.signUp({
         email: nextEmail,
         password: nextPassword,
@@ -291,6 +298,7 @@ export function AuthProvider({ children }) {
     try {
       const client = requireSupabaseAuth();
       setAuthError('');
+      // VIVA-SHOW: Supabase Auth logout clears the server/client session.
       await client.auth.signOut();
     } finally {
       setUser(null);

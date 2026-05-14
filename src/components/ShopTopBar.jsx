@@ -9,6 +9,7 @@ export default function ShopTopBar({
   onSearchChange,
   onSearchSubmit,
   onQuickCategorySelect,
+  selectedCategory,
   favouritesCount,
   cartCount,
 }) {
@@ -21,7 +22,11 @@ export default function ShopTopBar({
               key={label}
               type="button"
               onClick={() => onQuickCategorySelect(label)}
-              className="rounded-xl px-3 py-2 text-sm font-medium text-slate-800 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              className={`rounded-xl px-3 py-2 text-sm font-medium transition ${
+                label === selectedCategory
+                  ? 'bg-cyan-600 text-white hover:bg-cyan-500'
+                  : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
             >
               {label}
             </button>

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { hasSupabaseConfig, requireSupabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 
@@ -9,13 +9,22 @@ const normalizeId = (value) => String(value ?? '').trim();
 export function FavouritesProvider({ children }) {
   const { user } = useAuth();
   const [favourites, setFavourites] = useState([]);
+  const [pendingIds, setPendingIds] = useState([]);
+  const favouritesRef = useRef(favourites);
+
+  useEffect(() => {
+    favouritesRef.current = favourites;
+  }, [favourites]);
 
   useEffect(() => {
     let active = true;
 
     const loadRemoteFavourites = async () => {
       if (!user?.uid || !hasSupabaseConfig) {
-        if (active) setFavourites([]);
+        if (active) {
+          setFavourites([]);
+          setPendingIds([]);
+        }
         return;
       }
 
@@ -47,36 +56,43 @@ export function FavouritesProvider({ children }) {
     };
   }, [user?.uid]);
 
-  const toggleFavourite = (productId) => {
+  const toggleFavourite = async (productId) => {
     if (!user?.uid) return false;
 
     const id = normalizeId(productId);
-    if (!id) return false;
+    if (!id || pendingIds.includes(id)) return false;
 
-    setFavourites((current) => {
-      const exists = current.includes(id);
-      const next = exists ? current.filter((item) => item !== id) : [...current, id];
+    const current = favouritesRef.current;
+    const exists = current.includes(id);
+    const next = exists ? current.filter((item) => item !== id) : [...current, id];
 
+    setPendingIds((items) => [...items, id]);
+    setFavourites(next);
+
+    try {
       if (user?.uid && hasSupabaseConfig) {
         const client = requireSupabase();
-        const request = exists
-          ? client
+        const response = exists
+          ? await client
               .from('user_favourites')
               .delete()
               .eq('user_id', user.uid)
               .eq('product_id', id)
-          : client
+          : await client
               .from('user_favourites')
-              .insert({ user_id: user.uid, product_id: id });
+              .upsert({ user_id: user.uid, product_id: id }, { onConflict: 'user_id,product_id' });
 
-        request.catch(() => {
-          // Keep optimistic UI state if remote write fails.
-        });
+        if (response.error) {
+          throw response.error;
+        }
       }
+    } catch {
+      setFavourites(current);
+      setPendingIds((items) => items.filter((item) => item !== id));
+      return false;
+    }
 
-      return next;
-    });
-
+    setPendingIds((items) => items.filter((item) => item !== id));
     return true;
   };
 
@@ -87,6 +103,7 @@ export function FavouritesProvider({ children }) {
 
   const clearFavourites = () => {
     setFavourites([]);
+    setPendingIds([]);
 
     if (user?.uid && hasSupabaseConfig) {
       const client = requireSupabase();
@@ -98,15 +115,18 @@ export function FavouritesProvider({ children }) {
     }
   };
 
+  const isFavouritePending = (productId) => pendingIds.includes(normalizeId(productId));
+
   const value = useMemo(
     () => ({
       favourites,
       favouritesCount: favourites.length,
       toggleFavourite,
       isFavourite,
+      isFavouritePending,
       clearFavourites,
     }),
-    [favourites],
+    [favourites, pendingIds],
   );
 
   return <FavouritesContext.Provider value={value}>{children}</FavouritesContext.Provider>;

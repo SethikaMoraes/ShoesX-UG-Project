@@ -1,6 +1,8 @@
 -- ShoesX Full Supabase Setup
 -- Run this in Supabase SQL Editor.
 -- This script is idempotent (safe to re-run).
+-- VIVA-SHOW: Supabase database implementation. This file creates the tables, RLS policies,
+-- triggers, and helper functions used by the React app.
 
 create extension if not exists pgcrypto;
 
@@ -35,6 +37,7 @@ $$;
 -- ------------------------------------------------------------
 -- users_profile
 -- ------------------------------------------------------------
+-- VIVA-SHOW: Auth profile table. Supabase Auth owns auth.users, and this table stores app profile data.
 
 create table if not exists public.users_profile (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -44,6 +47,7 @@ create table if not exists public.users_profile (
   disabled boolean not null default false,
   preferred_theme text,
   measurements jsonb,
+  delivery_info jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -55,6 +59,7 @@ alter table public.users_profile
   add column if not exists disabled boolean not null default false,
   add column if not exists preferred_theme text,
   add column if not exists measurements jsonb,
+  add column if not exists delivery_info jsonb,
   add column if not exists created_at timestamptz not null default now(),
   add column if not exists updated_at timestamptz not null default now();
 
@@ -464,6 +469,7 @@ using (user_id = auth.uid() or public.is_admin());
 -- ------------------------------------------------------------
 -- products
 -- ------------------------------------------------------------
+-- VIVA-SHOW: Product database table. The shop and admin product manager read/write these rows.
 
 create table if not exists public.products (
   id text primary key default gen_random_uuid()::text,
@@ -481,6 +487,7 @@ create table if not exists public.products (
   model_url text,
   badge text,
   logistics text[] default '{}',
+  stock_by_size jsonb default '{}'::jsonb,
   fit_score integer default 90,
   ai_fit integer default 90,
   rating numeric(3,1) default 0,
@@ -503,6 +510,7 @@ alter table public.products
   add column if not exists model_url text,
   add column if not exists badge text,
   add column if not exists logistics text[] default '{}',
+  add column if not exists stock_by_size jsonb default '{}'::jsonb,
   add column if not exists fit_score integer default 90,
   add column if not exists ai_fit integer default 90,
   add column if not exists rating numeric(3,1) default 0,
@@ -516,6 +524,14 @@ update public.products
 set images = array[image]
 where (images is null or array_length(images, 1) is null or array_length(images, 1) = 0)
   and coalesce(trim(image), '') <> '';
+
+update public.products
+set stock_by_size = (
+  select coalesce(jsonb_object_agg(size_option, 6), '{}'::jsonb)
+  from unnest(coalesce(size_options, array[]::text[])) as size_option
+)
+where (stock_by_size is null or stock_by_size = '{}'::jsonb)
+  and coalesce(array_length(size_options, 1), 0) > 0;
 
 drop trigger if exists trg_products_updated_at on public.products;
 create trigger trg_products_updated_at
@@ -581,6 +597,7 @@ using (bucket_id = 'product-images' and public.is_admin());
 -- ------------------------------------------------------------
 -- orders
 -- ------------------------------------------------------------
+-- VIVA-SHOW: Orders database table. Checkout creates rows here and admin/order-status pages read them.
 
 create table if not exists public.orders (
   id uuid primary key default gen_random_uuid(),
@@ -670,6 +687,142 @@ on public.orders
 for delete
 to authenticated
 using (public.is_admin());
+
+create or replace function public.place_order_with_stock(
+  p_items jsonb,
+  p_total numeric default null,
+  p_order_id text default null,
+  p_user_email text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+-- VIVA-SHOW: Stock-aware checkout function. It creates the order and reduces product stock safely in the database.
+declare
+  v_user_id uuid;
+  v_user_email text;
+  v_order_id text;
+  v_item jsonb;
+  v_product public.products%rowtype;
+  v_product_id text;
+  v_size text;
+  v_qty integer;
+  v_available integer;
+  v_sanitized_items jsonb := '[]'::jsonb;
+  v_computed_total numeric(12,2) := 0;
+  v_created_order public.orders%rowtype;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'You must be signed in to place an order.';
+  end if;
+
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Order cannot be created without items.';
+  end if;
+
+  v_user_email := nullif(trim(coalesce(auth.jwt() ->> 'email', p_user_email, '')), '');
+  v_order_id := nullif(trim(coalesce(p_order_id, '')), '');
+  if v_order_id is null then
+    v_order_id := public.generate_order_id();
+  end if;
+
+  for v_item in
+    select value
+    from jsonb_array_elements(p_items)
+  loop
+    v_product_id := trim(coalesce(v_item ->> 'productId', ''));
+    v_size := trim(coalesce(v_item ->> 'size', ''));
+    v_qty := greatest(coalesce(nullif(v_item ->> 'qty', '')::integer, 1), 1);
+
+    if v_product_id = '' or v_size = '' then
+      raise exception 'Each order item must include a product and size.';
+    end if;
+
+    select *
+    into v_product
+    from public.products
+    where id = v_product_id
+    for update;
+
+    if not found then
+      raise exception 'Product % is unavailable.', v_product_id;
+    end if;
+
+    v_available := coalesce((coalesce(v_product.stock_by_size, '{}'::jsonb) ->> v_size)::integer, 0);
+    if v_available < v_qty then
+      raise exception 'Only % pair(s) left for % in size %.', greatest(v_available, 0), coalesce(v_product.name, v_product_id), v_size;
+    end if;
+
+    update public.products
+    set stock_by_size = jsonb_set(
+      coalesce(v_product.stock_by_size, '{}'::jsonb),
+      array[v_size],
+      to_jsonb(v_available - v_qty),
+      true
+    ),
+        updated_at = now()
+    where id = v_product_id;
+
+    v_sanitized_items := v_sanitized_items || jsonb_build_array(
+      jsonb_build_object(
+        'productId', v_product.id,
+        'name', coalesce(nullif(trim(v_item ->> 'name'), ''), v_product.name, v_product.id),
+        'qty', v_qty,
+        'price', round(coalesce(v_product.price, 0)::numeric, 2),
+        'size', v_size,
+        'image', coalesce(nullif(trim(v_item ->> 'image'), ''), v_product.image, v_product.card_image, '')
+      )
+    );
+
+    v_computed_total := v_computed_total + (coalesce(v_product.price, 0) * v_qty);
+  end loop;
+
+  if p_total is not null and abs(coalesce(p_total, 0) - v_computed_total) > 0.01 then
+    raise exception 'Cart total changed. Review your cart and try again.';
+  end if;
+
+  insert into public.orders (
+    order_id,
+    user_id,
+    user_email,
+    items,
+    total,
+    status,
+    created_at,
+    updated_at
+  )
+  values (
+    v_order_id,
+    v_user_id,
+    v_user_email,
+    v_sanitized_items,
+    v_computed_total,
+    'Order Placed',
+    now(),
+    now()
+  )
+  returning *
+  into v_created_order;
+
+  return jsonb_build_object(
+    'id', v_created_order.id,
+    'orderId', v_created_order.order_id,
+    'userId', v_created_order.user_id,
+    'userEmail', v_created_order.user_email,
+    'items', v_created_order.items,
+    'total', v_created_order.total,
+    'status', v_created_order.status,
+    'createdAt', v_created_order.created_at,
+    'updatedAt', v_created_order.updated_at
+  );
+end;
+$$;
+
+revoke all on function public.place_order_with_stock(jsonb, numeric, text, text) from public;
+grant execute on function public.place_order_with_stock(jsonb, numeric, text, text) to authenticated;
 
 -- ------------------------------------------------------------
 -- feedback
@@ -783,6 +936,16 @@ for select
 to authenticated
 using (public.is_admin());
 
+drop policy if exists "contact_messages_select_own" on public.contact_messages;
+create policy "contact_messages_select_own"
+on public.contact_messages
+for select
+to authenticated
+using (
+  user_id = auth.uid()
+  or lower(coalesce(user_email, '')) = lower(coalesce(auth.jwt() ->> 'email', ''))
+);
+
 drop policy if exists "contact_messages_admin_update" on public.contact_messages;
 create policy "contact_messages_admin_update"
 on public.contact_messages
@@ -878,6 +1041,16 @@ on public.custom_orders
 for select
 to authenticated
 using (public.is_admin());
+
+drop policy if exists "custom_orders_select_own" on public.custom_orders;
+create policy "custom_orders_select_own"
+on public.custom_orders
+for select
+to authenticated
+using (
+  user_id = auth.uid()
+  or lower(coalesce(user_email, '')) = lower(coalesce(auth.jwt() ->> 'email', ''))
+);
 
 drop policy if exists "custom_orders_admin_update" on public.custom_orders;
 create policy "custom_orders_admin_update"
@@ -1009,6 +1182,71 @@ for all
 to authenticated
 using (public.is_admin())
 with check (public.is_admin());
+
+insert into public.faqs (id, question, answer, is_published, sort_order)
+values
+  (
+    '11111111-1111-1111-1111-111111111101',
+    'How does Fit Assurance work?',
+    'Fit Assurance helps you estimate your best shoe size using your foot measurements. You can use marker scan, depth scan on supported devices, or manual measurement entry, then shop products filtered to your recommended UK size.',
+    true,
+    10
+  ),
+  (
+    '11111111-1111-1111-1111-111111111102',
+    'Can I view products in 3D or AR before ordering?',
+    'Yes. On supported products, open the product detail page and use the View in AR/3D button to inspect the shoe model before you add it to cart.',
+    true,
+    20
+  ),
+  (
+    '11111111-1111-1111-1111-111111111103',
+    'How do I check my order status?',
+    'Go to the Order Status page or use the order status button in your profile. If you are signed in, your recent orders appear automatically and you can open any order to see its latest delivery stage.',
+    true,
+    30
+  ),
+  (
+    '11111111-1111-1111-1111-111111111104',
+    'Can I request a custom shoe design?',
+    'Yes. Use the Custom Order page to send your design idea, preferred size, colors, material choices, budget, and delivery timeline. Status updates and admin replies appear in your profile.',
+    true,
+    40
+  ),
+  (
+    '11111111-1111-1111-1111-111111111105',
+    'Where do I save delivery information?',
+    'Open your profile and update the Delivery Details section. Saving your phone number, address, city, postal code, and country helps avoid delays when your next order is processed.',
+    true,
+    50
+  ),
+  (
+    '11111111-1111-1111-1111-111111111106',
+    'What is your return and exchange policy?',
+    'You can review the full policy on the Return Policy page. Exchanges depend on stock availability, and if the requested replacement is unavailable, the order can move to refund handling instead.',
+    true,
+    60
+  ),
+  (
+    '11111111-1111-1111-1111-111111111107',
+    'Do I need an account to use favourites, cart, and profile features?',
+    'Yes. Signing in lets you save favourites, keep items in your cart, track orders from your profile, and receive updates on support requests and custom orders.',
+    true,
+    70
+  ),
+  (
+    '11111111-1111-1111-1111-111111111108',
+    'How do I contact ShoesX support?',
+    'Use the Contact page for customer support questions. You can also review common answers on the FAQ page, and any support replies from the team will appear in your profile updates section.',
+    true,
+    80
+  )
+on conflict (id) do update
+set question = excluded.question,
+    answer = excluded.answer,
+    is_published = excluded.is_published,
+    sort_order = excluded.sort_order,
+    updated_at = now();
 
 -- ------------------------------------------------------------
 -- chats + chat_messages

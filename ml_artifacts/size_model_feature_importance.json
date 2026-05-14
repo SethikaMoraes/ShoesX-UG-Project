@@ -1,0 +1,54 @@
+{
+  "model_version": "size-model-20260325111406",
+  "best_model_name": "random_forest",
+  "feature_importance": [
+    {
+      "feature": "num__effective_length_cm",
+      "importance": 0.9874165260454607
+    },
+    {
+      "feature": "cat__gender_Female",
+      "importance": 0.006335049076783709
+    },
+    {
+      "feature": "cat__gender_Male",
+      "importance": 0.006176000907022473
+    },
+    {
+      "feature": "num__foot_width_cm",
+      "importance": 4.7891381773690744e-05
+    },
+    {
+      "feature": "num__foot_length_cm",
+      "importance": 9.587007498074196e-06
+    },
+    {
+      "feature": "cat__category_Sport",
+      "importance": 4.84298971522363e-06
+    },
+    {
+      "feature": "num__extra_cm",
+      "importance": 3.2325203342988432e-06
+    },
+    {
+      "feature": "cat__category_Sneaker",
+      "importance": 2.901848098213556e-06
+    },
+    {
+      "feature": "cat__category_Formal",
+      "importance": 1.2399102026334048e-06
+    },
+    {
+      "feature": "cat__category_Running",
+      "importance": 1.01159261372539e-06
+    },
+    {
+      "feature": "cat__fit_preference_Wide",
+      "importance": 8.784944006757775e-07
+    },
+    {
+      "feature": "cat__fit_preference_Regular",
+      "importance": 8.382260964780016e-07
+    }
+  ]
+}

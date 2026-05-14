@@ -19,6 +19,18 @@ const normalizeMeasurements = (value) => ({
   length: Number(value?.length) || 0,
   width: Number(value?.width) || 0,
   preferredFit: String(value?.preferredFit || value?.preferred_fit || 'regular'),
+  category: String(value?.category || ''),
+  updatedAt: value?.updatedAt || value?.updated_at || new Date().toISOString(),
+});
+
+const normalizeDeliveryInfo = (value) => ({
+  phone: String(value?.phone || ''),
+  addressLine1: String(value?.addressLine1 || value?.address_line1 || ''),
+  addressLine2: String(value?.addressLine2 || value?.address_line2 || ''),
+  city: String(value?.city || ''),
+  postalCode: String(value?.postalCode || value?.postal_code || ''),
+  country: String(value?.country || ''),
+  notes: String(value?.notes || ''),
   updatedAt: value?.updatedAt || value?.updated_at || new Date().toISOString(),
 });
 
@@ -33,9 +45,10 @@ export async function getUserProfile(uid) {
   if (!uid) throw new Error('A valid user id is required.');
   const client = getClient();
 
+  // VIVA-SHOW: User profile database read. This loads profile details from Supabase.
   const { data, error } = await client
     .from('users_profile')
-    .select('id,email,username,role,created_at,updated_at')
+    .select('id,email,username,role,delivery_info,created_at,updated_at')
     .eq('id', uid)
     .maybeSingle();
 
@@ -50,6 +63,7 @@ export async function getUserProfile(uid) {
     email: data.email || '',
     username: data.username || '',
     role: data.role || 'user',
+    deliveryInfo: normalizeDeliveryInfo(data.delivery_info),
     createdAt: data.created_at || null,
     updatedAt: data.updated_at || null,
   };
@@ -69,12 +83,14 @@ export async function saveUserProfile(uid, profile) {
     String(payload.email || '').split('@')[0] ||
     'User';
 
+  // VIVA-SHOW: User profile database write. This saves profile and delivery details in Supabase.
   const { error } = await client.from('users_profile').upsert(
     {
       id: uid,
       email: String(payload.email || '').trim() || null,
       username,
       role: String(payload.role || '').trim() === 'admin' ? 'admin' : 'user',
+      delivery_info: normalizeDeliveryInfo(payload.deliveryInfo || payload.delivery_info || {}),
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' },
@@ -89,6 +105,7 @@ export async function getUserMeasurements(uid) {
   if (!uid) throw new Error('A valid user id is required.');
   const client = getClient();
 
+  // VIVA-SHOW: Saved measurement read. Fit Assurance and product pages reuse these values.
   // Primary: users_profile.measurements JSON field.
   const profileQuery = await client
     .from('users_profile')
@@ -128,6 +145,7 @@ export async function saveUserMeasurements(uid, measurements) {
   const normalized = normalizeMeasurements(measurements);
   const now = new Date().toISOString();
 
+  // VIVA-SHOW: Saved measurement write. The AI result is kept on the user profile for later recommendations.
   const profileUpdate = await client
     .from('users_profile')
     .update({

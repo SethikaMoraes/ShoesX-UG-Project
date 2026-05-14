@@ -6,7 +6,12 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useProducts } from '../context/ProductsContext';
 import { useSite } from '../context/SiteContext';
-import { formatCurrency, getProductSizeOptions, PRODUCT_IMAGE_PLACEHOLDER } from '../data/products';
+import {
+  formatCurrency,
+  getProductSizeOptions,
+  getProductStockBySize,
+  PRODUCT_IMAGE_PLACEHOLDER,
+} from '../data/products';
 import {
   formatUkSize,
   normalizeCategoryForApi,
@@ -40,6 +45,7 @@ const getDescription = (product) => {
   return text || 'Detailed information for this product will be available soon.';
 };
 
+//3D model selector - picks which GLB asset to show for a product.
 const resolve3DModelUrl = (product) => {
   const direct = String(product?.modelUrl || '').trim();
   if (direct) return direct;
@@ -79,7 +85,7 @@ export default function ProductDetail() {
   const { user, isAuthenticated } = useAuth();
   const { products } = useProducts();
   const { addToCart } = useCart();
-  const { addSizeHistory, measurements } = useSite();
+  const { addSizeHistory, measurements, showPopup } = useSite();
 
   const [ratingValue, setRatingValue] = useState(0);
   const [reviewText, setReviewText] = useState('');
@@ -114,6 +120,7 @@ export default function ProductDetail() {
   );
 
   const availableSizes = useMemo(() => getProductSizeOptions(product), [product]);
+  const stockBySize = useMemo(() => getProductStockBySize(product), [product]);
   const galleryImages = useMemo(() => getGalleryImages(product), [product]);
 
   const [selectedSize, setSelectedSize] = useState(() => availableSizes[0] || 'UK 8');
@@ -139,15 +146,30 @@ export default function ProductDetail() {
     setShow3DModal(true);
   }, []);
 
+  // Search: default product size selection - starts users on the first in-stock UK size.
   useEffect(() => {
-    setSelectedSize(availableSizes[0] || 'UK 8');
+    const firstInStockSize = availableSizes.find((size) => Number(stockBySize[size] || 0) > 0);
+    setSelectedSize(firstInStockSize || availableSizes[0] || 'UK 8');
     setQuantity(1);
-  }, [routeId, availableSizes]);
+  }, [routeId, availableSizes, stockBySize]);
 
+  // Search: product image gallery - selects the first available product image.
   useEffect(() => {
     setSelectedImage(galleryImages[0] || getImage(product));
   }, [routeId, galleryImages, product]);
 
+  //selected-size stock guard - keeps quantity within available stock.
+  useEffect(() => {
+    const nextStock = Number(stockBySize[selectedSize] || 0);
+    if (!Number.isFinite(nextStock) || nextStock <= 0) {
+      setQuantity(1);
+      return;
+    }
+
+    setQuantity((current) => Math.min(current, nextStock));
+  }, [selectedSize, stockBySize]);
+
+  // Search: AR/3D modal keyboard close - lets Escape close the product viewer.
   useEffect(() => {
     if (!show3DModal) return undefined;
 
@@ -161,6 +183,7 @@ export default function ProductDetail() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [close3DModal, show3DModal]);
 
+  // Search: product ratings loader - fetches review stats for the current product.
   useEffect(() => {
     if (!product?.id) {
       setRatingStats({ averageRating: 0, ratingCount: 0, ratings: [] });
@@ -216,7 +239,11 @@ export default function ProductDetail() {
       .slice(0, 3);
   }, [products, product]);
 
+  //product-page AI suggestion - uses saved measurements to request a fit prediction.
   useEffect(() => {
+    // AI FEATURE: product detail suggested size
+    // If the user already saved measurements, this hook asks the backend model for a fit
+    // suggestion and displays it near the product size selector.
     if (!product?.id) {
       setFitPrediction({
         loading: false,
@@ -302,6 +329,7 @@ export default function ProductDetail() {
     product?.id,
   ]);
 
+  // Search: suggested fit display - matches the predicted UK size to the product's available sizes.
   const aiSuggestedSize = useMemo(() => {
     if (!fitPrediction.recommendedSizeUK) return '';
     const predictedSize = formatUkSize(fitPrediction.recommendedSizeUK);
@@ -361,7 +389,11 @@ export default function ProductDetail() {
   const category = product.category || 'Uncategorized';
   const name = product.name || 'Untitled Product';
   const sizesLabel = String(product.sizes || availableSizes.join(', ') || 'UK 8');
+  // VIVA-SHOW: Product-specific 3D model. This URL is passed to model-viewer for 3D and AR.
+  // Search: product 3D model URL - passed into model-viewer for AR/3D preview.
   const modelUrl = resolve3DModelUrl(product);
+  const selectedSizeStock = Number(stockBySize[selectedSize] || 0);
+  const isSelectedSizeSoldOut = selectedSizeStock <= 0;
 
   return (
     <div className="space-y-8">
@@ -432,22 +464,34 @@ export default function ProductDetail() {
             <div>
               <p className="mb-2 text-sm font-medium">Select size</p>
               <div className="flex flex-wrap gap-2">
-                {availableSizes.map((size) => (
-                  <button
-                    key={size}
-                    type="button"
-                    className={`rounded-lg border px-3 py-1.5 text-sm ${
-                      selectedSize === size
-                        ? 'border-cyan-500 bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-200'
-                        : 'border-slate-300 dark:border-slate-700'
-                    }`}
-                    onClick={() => setSelectedSize(size)}
-                  >
-                    {size}
-                  </button>
-                ))}
+                {availableSizes.map((size) => {
+                  const stockCount = Number(stockBySize[size] || 0);
+                  const isSoldOut = stockCount <= 0;
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      disabled={isSoldOut}
+                      className={`rounded-lg border px-3 py-1.5 text-sm ${
+                        selectedSize === size
+                          ? 'border-cyan-500 bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-200'
+                          : 'border-slate-300 dark:border-slate-700'
+                      } ${isSoldOut ? 'cursor-not-allowed opacity-50' : ''}`}
+                      onClick={() => setSelectedSize(size)}
+                    >
+                      {size} {isSoldOut ? '(Sold out)' : `(${stockCount})`}
+                    </button>
+                  );
+                })}
               </div>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                {selectedSize ? (
+                  <>
+                    {isSelectedSizeSoldOut
+                      ? 'Selected size is currently out of stock.'
+                      : `Selected size stock: ${selectedSizeStock} pair${selectedSizeStock === 1 ? '' : 's'}.`}{' '}
+                  </>
+                ) : null}
                 {!measurements?.length || !measurements?.width ? (
                   <>Add measurements in Fit Assurance to get ML fit suggestion.</>
                 ) : fitPrediction.loading ? (
@@ -476,9 +520,14 @@ export default function ProductDetail() {
               id="quantity-input"
               type="number"
               min="1"
+              max={isSelectedSizeSoldOut ? undefined : selectedSizeStock}
               value={quantity}
-              onChange={(event) => setQuantity(Math.max(1, Number(event.target.value) || 1))}
+              onChange={(event) => {
+                const nextQuantity = Math.max(1, Number(event.target.value) || 1);
+                setQuantity(isSelectedSizeSoldOut ? 1 : Math.min(nextQuantity, selectedSizeStock));
+              }}
               className="input max-w-24"
+              disabled={isSelectedSizeSoldOut}
             />
           </div>
 
@@ -495,16 +544,30 @@ export default function ProductDetail() {
                 }
 
                 const sizeToAdd = selectedSize || availableSizes[0];
-                if (!sizeToAdd) return;
-                addToCart(product.id, sizeToAdd, quantity);
+                if (!sizeToAdd || Number(stockBySize[sizeToAdd] || 0) <= 0) return;
+                const added = addToCart(product.id, sizeToAdd, quantity);
+                if (!added) {
+                  showPopup({
+                    title: 'Unable to add item',
+                    message: `${name} in ${sizeToAdd} is currently unavailable.`,
+                    variant: 'error',
+                  });
+                  return;
+                }
+
                 addSizeHistory({
                   productId: product.id,
                   productName: name,
                   size: sizeToAdd,
                 });
+                showPopup({
+                  title: 'Added to cart',
+                  message: `${name} (${sizeToAdd}) was added to your cart.`,
+                });
               }}
+              disabled={isSelectedSizeSoldOut}
             >
-              Add to cart
+              {isSelectedSizeSoldOut ? 'Out of stock' : 'Add to cart'}
             </button>
             <button
               id="view-3d-btn"
@@ -542,7 +605,10 @@ export default function ProductDetail() {
               </button>
             </div>
 
+            {/* VIVA-SHOW: Product AR implementation. model-viewer enables WebXR, Android Scene Viewer, and iOS Quick Look. */}
+            {/* Search: product AR/3D viewer - renders the selected GLB model with model-viewer. */}
             <model-viewer
+              key={`${product.id}-${modelUrl}`}
               id="product-ar-viewer"
               src={modelUrl}
               ar

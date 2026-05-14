@@ -1,31 +1,12 @@
 import { normalizeCategory, SHOP_CATEGORY_OPTIONS } from '../constants/shopFilters';
 
-export default function FiltersSidebar({
-  selectedCategory,
-  onCategoryChange,
-  pickUpToday,
-  onPickUpTodayChange,
-}) {
+export default function FiltersSidebar({ selectedCategory, onCategoryChange }) {
   const selectedCategoryKey = normalizeCategory(selectedCategory);
 
   return (
     <aside className="w-full border-r border-slate-200 pr-6 dark:border-slate-800">
-      <div className="mb-5 flex items-center justify-between">
-        <p className="text-3xl font-medium">Pick Up Today</p>
-        <button
-          type="button"
-          aria-pressed={pickUpToday}
-          onClick={() => onPickUpTodayChange(!pickUpToday)}
-          className={`relative h-7 w-12 rounded-full transition ${
-            pickUpToday ? 'bg-slate-900 dark:bg-slate-100' : 'bg-slate-300 dark:bg-slate-700'
-          }`}
-        >
-          <span
-            className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${
-              pickUpToday ? 'left-6 bg-white dark:bg-slate-900' : 'left-1'
-            }`}
-          />
-        </button>
+      <div className="mb-5">
+        <p className="text-3xl font-medium">Categories</p>
       </div>
 
       <div className="max-h-[560px] overflow-y-auto pr-2">

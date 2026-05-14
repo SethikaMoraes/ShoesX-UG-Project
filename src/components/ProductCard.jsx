@@ -3,7 +3,13 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useFavourites } from '../context/FavouritesContext';
-import { formatCurrency, getProductDefaultSize, PRODUCT_IMAGE_PLACEHOLDER } from '../data/products';
+import { useSite } from '../context/SiteContext';
+import {
+  formatCurrency,
+  getProductDefaultSize,
+  getProductTotalStock,
+  PRODUCT_IMAGE_PLACEHOLDER,
+} from '../data/products';
 
 const getStatusText = (product) => {
   const explicit = String(product?.status || '').trim();
@@ -27,8 +33,9 @@ function ShopStyleCard({ product }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { isAuthenticated } = useAuth();
-  const { isFavourite, toggleFavourite } = useFavourites();
+  const { isFavourite, isFavouritePending, toggleFavourite } = useFavourites();
   const isLiked = isFavourite(product.id);
+  const isPending = isFavouritePending(product.id);
   const image = product?.image || PRODUCT_IMAGE_PLACEHOLDER;
   const status = getStatusText(product);
   const subtitle = getSubtitle(product);
@@ -39,6 +46,7 @@ function ShopStyleCard({ product }) {
         <button
           type="button"
           aria-label={isLiked ? 'Remove from favourites' : 'Add to favourites'}
+          disabled={isPending}
           className="absolute right-3 top-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-slate-700 shadow-sm transition hover:bg-white dark:bg-slate-900/80 dark:text-slate-200"
           onClick={() => {
             if (!isAuthenticated) {
@@ -47,7 +55,7 @@ function ShopStyleCard({ product }) {
               });
               return;
             }
-            toggleFavourite(product.id);
+            void toggleFavourite(product.id);
           }}
         >
           <Heart
@@ -88,8 +96,10 @@ function PanelStyleCard({ product, showDescription = true }) {
   const location = useLocation();
   const { isAuthenticated } = useAuth();
   const { addToCart } = useCart();
+  const { showPopup } = useSite();
   const productId = String(product.id ?? '');
   const image = product?.image || PRODUCT_IMAGE_PLACEHOLDER;
+  const isOutOfStock = getProductTotalStock(product) <= 0;
 
   return (
     <article className="panel flex h-full flex-col p-4">
@@ -137,6 +147,7 @@ function PanelStyleCard({ product, showDescription = true }) {
         <button
           type="button"
           className="btn-primary flex-1"
+          disabled={isOutOfStock}
           onClick={() => {
             if (!isAuthenticated) {
               navigate('/signin', {
@@ -144,10 +155,23 @@ function PanelStyleCard({ product, showDescription = true }) {
               });
               return;
             }
-            addToCart(productId, getProductDefaultSize(product), 1);
+            const defaultSize = getProductDefaultSize(product);
+            const added = addToCart(productId, defaultSize, 1);
+            showPopup(
+              added
+                ? {
+                    title: 'Added to cart',
+                    message: `${product.name} (${defaultSize}) was added to your cart.`,
+                  }
+                : {
+                    title: 'Unable to add item',
+                    message: `${product.name} is currently unavailable in the selected size.`,
+                    variant: 'error',
+                  },
+            );
           }}
         >
-          Add
+          {isOutOfStock ? 'Out' : 'Add'}
         </button>
       </div>
     </article>

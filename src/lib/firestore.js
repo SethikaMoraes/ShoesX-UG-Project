@@ -59,10 +59,19 @@ const normalizeStatus = (value) => {
   return 'Order Placed';
 };
 
+const normalizeOrderItem = (item = {}) => ({
+  productId: String(item.productId || item.product_id || '').trim(),
+  name: String(item.name || item.productName || item.product_name || 'Item').trim() || 'Item',
+  qty: Math.max(1, Math.round(Number(item.qty || item.quantity || 1) || 1)),
+  price: Number(item.price || item.unitPrice || item.unit_price || 0),
+  size: String(item.size || '').trim(),
+  image: String(item.image || item.imageUrl || item.image_url || item.cardImage || '').trim(),
+});
+
 const normalizeOrder = (item = {}) => {
   const id = String(item.id || item.orderId || item.order_id || '').trim();
   const orderId = String(item.orderId || item.order_id || id).trim();
-  const items = Array.isArray(item.items) ? item.items : [];
+  const items = Array.isArray(item.items) ? item.items.map((entry) => normalizeOrderItem(entry)) : [];
   const total = Number(item.total || 0);
   const createdAt = item.createdAt || item.created_at || item.datePlaced || new Date().toISOString();
   const updatedAt = item.updatedAt || item.updated_at || createdAt;
@@ -306,46 +315,112 @@ const insertCustomOrderToSupabase = async (entry) => {
   });
 };
 
-const insertOrderToSupabase = async (entry) => {
+const placeOrderWithStockInSupabase = async (entry) => {
   const client = requireConfiguredSupabase();
-  const attempts = [
-    {
-      payload: {
-        order_id: entry.orderId,
-        user_id: entry.userId || null,
-        user_email: entry.userEmail || null,
-        items: entry.items,
-        total: entry.total,
-        status: entry.status,
-        created_at: entry.createdAt,
-        updated_at: entry.updatedAt,
-      },
-    },
-    {
-      payload: {
-        orderId: entry.orderId,
-        userId: entry.userId || null,
-        userEmail: entry.userEmail || null,
-        items: entry.items,
-        total: entry.total,
-        status: entry.status,
-        createdAt: entry.createdAt,
-        updatedAt: entry.updatedAt,
-      },
-    },
-  ];
+  // VIVA-SHOW: Checkout database call. This Supabase RPC creates the order and updates stock safely.
+  const { data, error } = await client.rpc('place_order_with_stock', {
+    p_order_id: entry.orderId || null,
+    p_user_email: entry.userEmail || null,
+    p_items: entry.items,
+    p_total: entry.total,
+  });
 
-  let lastError = null;
-  for (const attempt of attempts) {
-    const { error } = await client.from('orders').insert(attempt.payload);
-    if (!error) return;
-    lastError = error;
-    if (!isSchemaError(error)) {
-      throw new Error(normalizeError(error, 'Unable to create order right now.'));
+  if (error) {
+    const message = String(error?.message || '').toLowerCase();
+    if (isSchemaError(error) || (message.includes('function') && message.includes('does not exist'))) {
+      throw new Error(
+        'Stock-aware checkout is not installed yet. Run sql/supabase_full_setup.sql and try again.',
+      );
+    }
+    throw new Error(normalizeError(error, 'Unable to create order right now.'));
+  }
+
+  return normalizeOrder(data || entry);
+};
+
+const queryScopedRows = async ({
+  tableName,
+  userId,
+  userEmail = '',
+  orderColumn = 'created_at',
+  userColumns = ['user_id', 'userId'],
+  emailColumns = ['user_email', 'userEmail'],
+  fallbackError = 'Unable to load records right now.',
+}) => {
+  const client = requireConfiguredSupabase();
+  const entries = new Map();
+
+  const collectRows = async (columnName, value) => {
+    if (!value) return;
+    const { data, error } = await client
+      .from(tableName)
+      .select('*')
+      .eq(columnName, value)
+      .order(orderColumn, { ascending: false });
+
+    if (error) {
+      if (isSchemaError(error)) return;
+      throw new Error(normalizeError(error, fallbackError));
+    }
+
+    for (const row of data || []) {
+      const rowId = String(row.id || '').trim();
+      if (!rowId) continue;
+      entries.set(rowId, row);
+    }
+  };
+
+  for (const columnName of userColumns) {
+    await collectRows(columnName, userId);
+  }
+
+  const normalizedEmail = String(userEmail || '').trim().toLowerCase();
+  for (const columnName of emailColumns) {
+    await collectRows(columnName, normalizedEmail);
+    if (normalizedEmail !== userEmail) {
+      await collectRows(columnName, userEmail);
     }
   }
 
-  throw new Error(normalizeError(lastError, 'Unable to create order right now.'));
+  return Array.from(entries.values()).sort(
+    (left, right) => toMillis(right.updated_at || right.replied_at || right.created_at) - toMillis(left.updated_at || left.replied_at || left.created_at),
+  );
+};
+
+const normalizeSupportUpdate = (item = {}, type = 'support') => {
+  const createdAt = item.created_at || item.createdAt || new Date().toISOString();
+  const repliedAt = item.replied_at || item.repliedAt || '';
+  const updatedAt = item.updated_at || item.updatedAt || repliedAt || createdAt;
+
+  if (type === 'custom_order') {
+    return {
+      id: String(item.id || '').trim(),
+      type: 'custom_order',
+      subject: `Custom Order: ${String(item.shoe_type || item.shoeType || 'Request').trim() || 'Request'}`,
+      status: String(item.status || 'pending').trim().toLowerCase() || 'pending',
+      message: String(item.design_notes || item.designNotes || '').trim(),
+      adminReply: String(item.admin_reply || item.adminReply || '').trim(),
+      createdAt,
+      updatedAt,
+      meta: {
+        shoeType: String(item.shoe_type || item.shoeType || '').trim(),
+        size: String(item.size || '').trim(),
+        deliveryTimeline: String(item.delivery_timeline || item.deliveryTimeline || '').trim(),
+      },
+    };
+  }
+
+  return {
+    id: String(item.id || '').trim(),
+    type: 'support',
+    subject: String(item.topic || 'Customer Support').trim(),
+    status: repliedAt ? 'replied' : 'new',
+    message: String(item.message || '').trim(),
+    adminReply: String(item.admin_reply || item.adminReply || '').trim(),
+    createdAt,
+    updatedAt,
+    meta: null,
+  };
 };
 
 const queryUserOrdersFromSupabase = async (userId, userEmail = '') => {
@@ -435,6 +510,7 @@ export async function submitFeedback(payload = {}) {
   });
 
   const client = requireConfiguredSupabase();
+  // VIVA-SHOW: Feedback database write. Customer feedback is inserted into Supabase here.
   const { error } = await client.from('feedback').insert({
     user_id: entry.userId || null,
     user_email: entry.userEmail || null,
@@ -556,25 +632,49 @@ export async function createOrder(payload = {}) {
     orderId,
     userId: payload.userId || '',
     userEmail: payload.userEmail || '',
-    items: items.map((item) => ({
-      name: String(item.name || '').trim(),
-      qty: Number(item.qty) || 1,
-      price: Number(item.price) || 0,
-    })),
+    items: items.map((item) => normalizeOrderItem(item)),
     total,
     status: 'Order Placed',
     createdAt: now,
     updatedAt: now,
   });
 
-  await insertOrderToSupabase(entry);
-  return entry;
+  return placeOrderWithStockInSupabase(entry);
 }
 
 export async function getUserOrders(userId, userEmail = '') {
   const normalizedUserId = String(userId || '').trim();
   if (!normalizedUserId) return [];
   return queryUserOrdersFromSupabase(normalizedUserId, userEmail);
+}
+
+export async function getUserInquiryUpdates(userId, userEmail = '') {
+  const normalizedUserId = String(userId || '').trim();
+  const normalizedUserEmail = String(userEmail || '').trim();
+
+  if (!normalizedUserId && !normalizedUserEmail) {
+    return [];
+  }
+
+  const [supportRows, customOrderRows] = await Promise.all([
+    queryScopedRows({
+      tableName: 'contact_messages',
+      userId: normalizedUserId,
+      userEmail: normalizedUserEmail,
+      fallbackError: 'Unable to load support requests right now.',
+    }),
+    queryScopedRows({
+      tableName: 'custom_orders',
+      userId: normalizedUserId,
+      userEmail: normalizedUserEmail,
+      fallbackError: 'Unable to load custom order requests right now.',
+    }),
+  ]);
+
+  return [
+    ...supportRows.map((item) => normalizeSupportUpdate(item, 'support')),
+    ...customOrderRows.map((item) => normalizeSupportUpdate(item, 'custom_order')),
+  ].sort((left, right) => toMillis(right.updatedAt) - toMillis(left.updatedAt));
 }
 
 export async function getOrderById(orderId, userId = '', userEmail = '') {

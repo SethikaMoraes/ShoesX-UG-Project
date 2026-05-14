@@ -1,0 +1,8 @@
+version: "3"
+agent:
+  authtoken: 34sxjPcqTtR673HVc86ulVWfd8T_52EKoy3UnHGkeSDwgC55v
+tunnels:
+  frontend:
+    proto: http
+    addr: 5173
+

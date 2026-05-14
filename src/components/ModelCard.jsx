@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+//reusable 3D model card - wraps model-viewer with loading/error states.
 export default function ModelCard({
   title,
   subtitle = '',
@@ -59,6 +60,8 @@ export default function ModelCard({
           </div>
         ) : null}
 
+        {/* VIVA-SHOW: 3D viewer. Google model-viewer renders the GLB shoe with rotate/zoom controls. */}
+        {/* Search: 3D model viewer component - displays a GLB shoe model in the gallery. */}
         <model-viewer
           ref={viewerRef}
           src={modelSrc}

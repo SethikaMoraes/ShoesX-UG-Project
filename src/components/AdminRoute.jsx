@@ -16,6 +16,8 @@ export default function AdminRoute({ children }) {
     );
   }
 
+  // VIVA-SHOW: Admin access is checked in the UI here, while Supabase RLS protects
+  // the database tables even if someone tries to call them directly.
   // Hiding admin UI is not security by itself.
   // Enforce admin-only permissions with Supabase RLS policies (or backend checks).
   if (!isAuthenticated || !isAdmin) {
